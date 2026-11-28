@@ -1,80 +1,158 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import {
   MoodleClient,
   encryptCredential,
   decryptCredential,
-  getMachineKey,
 } from '../lib/moodle-client.mjs';
 
-function createTestClient(options = {}) {
-  const sessionFile = path.join(
-    os.tmpdir(),
-    `vsuee-test-session-${Date.now()}-${Math.random().toString(36).slice(2)}.json`
-  );
-  return new MoodleClient({ sessionFile, ...options });
+const execFileAsync = promisify(execFile);
+
+function createTestDirectory(t) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'vsuee-auth-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
 }
 
-test('encryptCredential and decryptCredential round-trip with AES-256-GCM', () => {
+function createTestClient(t) {
+  const configDir = createTestDirectory(t);
+  const client = new MoodleClient({ sessionFile: path.join(configDir, 'session.json') });
+  return { client, configDir };
+}
+
+function legacyMachineKey() {
+  return crypto.createHash('sha256')
+    .update(`${os.hostname()}-${os.userInfo().username}-vsuee-key-v1`)
+    .digest();
+}
+
+test('v2 credentials round-trip using a 32-byte owner-only keyfile', async (t) => {
+  const configDir = path.join(createTestDirectory(t), 'config');
   const secret = 'test-secret-password-123';
-  const ciphertext = encryptCredential(secret);
+  const ciphertext = encryptCredential(secret, configDir);
+  const keyFile = path.join(configDir, 'machine.key');
+  const key = await fs.readFile(keyFile);
 
-  assert.ok(ciphertext, 'Ciphertext should not be null');
-  assert.equal(typeof ciphertext, 'string');
-  const parts = ciphertext.split(':');
-  assert.equal(parts.length, 3, 'Ciphertext should be formatted as iv:authTag:encrypted');
+  assert.match(ciphertext, /^v2:[a-f0-9]{24}:[a-f0-9]{32}:[a-f0-9]+$/);
+  assert.equal(key.length, 32);
+  if (process.platform !== 'win32') {
+    assert.equal((await fs.stat(configDir)).mode & 0o777, 0o700);
+    assert.equal((await fs.stat(keyFile)).mode & 0o777, 0o600);
+  }
 
-  // Verify non-deterministic IV (two encryptions differ)
-  const ciphertext2 = encryptCredential(secret);
+  const ciphertext2 = encryptCredential(secret, configDir);
   assert.notEqual(ciphertext, ciphertext2);
-
-  // Round-trip decryption
-  const decrypted = decryptCredential(ciphertext);
-  assert.equal(decrypted, secret);
-  assert.equal(decryptCredential(ciphertext2), secret);
+  assert.deepEqual(await fs.readFile(keyFile), key);
+  assert.equal(decryptCredential(ciphertext, configDir), secret);
+  assert.equal(decryptCredential(ciphertext2, configDir), secret);
 });
 
-test('encryptCredential and decryptCredential edge cases', () => {
-  assert.equal(encryptCredential(null), null);
-  assert.equal(encryptCredential(''), null);
-  assert.equal(encryptCredential(undefined), null);
-  assert.equal(encryptCredential(12345), null);
+test('v2 credentials require their keyfile even with the same hostname and username', async (t) => {
+  const { client, configDir } = createTestClient(t);
+  await client.saveCredentials('test_user', 'test-password');
+  const copyDir = createTestDirectory(t);
+  const copy = new MoodleClient({ sessionFile: path.join(copyDir, 'session.json') });
+  await fs.copyFile(client.sessionFile, copy.sessionFile);
+  await copy.init();
 
-  assert.equal(decryptCredential(null), null);
-  assert.equal(decryptCredential(''), null);
-  assert.equal(decryptCredential('invalid'), null);
-  assert.equal(decryptCredential('a:b:c'), null);
-  assert.equal(decryptCredential('00:11:22'), null);
+  const [, iv, tag, data] = copy.auth.secret.split(':');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', legacyMachineKey(), Buffer.from(iv, 'hex'));
+  decipher.setAuthTag(Buffer.from(tag, 'hex'));
+  decipher.update(data, 'hex');
+  assert.throws(() => decipher.final());
+  assert.equal(decryptCredential(copy.auth.secret, copyDir), null);
+  assert.equal((await copy.autoLogin()).success, false);
+  await assert.rejects(fs.stat(path.join(copyDir, 'machine.key')), { code: 'ENOENT' });
 
-  // Tampered ciphertext fails authentication check and returns null
-  const valid = encryptCredential('testPassword123');
-  const parts = valid.split(':');
-  const tamperedTag = `${parts[0]}:00000000000000000000000000000000:${parts[2]}`;
-  assert.equal(decryptCredential(tamperedTag), null);
-
-  const replacementByte = parts[2].startsWith('ff') ? '00' : 'ff';
-  const tamperedData = `${parts[0]}:${parts[1]}:${replacementByte}${parts[2].slice(2)}`;
-  assert.equal(decryptCredential(tamperedData), null);
+  encryptCredential('different-password', copyDir);
+  assert.equal(decryptCredential(copy.auth.secret, copyDir), null);
+  assert.notDeepEqual(
+    await fs.readFile(path.join(copyDir, 'machine.key')),
+    await fs.readFile(path.join(configDir, 'machine.key'))
+  );
 });
 
-test('getMachineKey generates deterministic machine-bound 32-byte key', () => {
-  const key1 = getMachineKey();
-  const key2 = getMachineKey();
-  assert.equal(key1.length, 32);
-  assert.deepEqual(key1, key2);
+test('concurrent first writes use one complete keyfile', async (t) => {
+  const home = createTestDirectory(t);
+  const configDir = path.join(home, '.config', 'vsuee');
+  const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url).href;
+  const password = 'concurrent-test-password';
+  const script = `
+    import { encryptCredential } from ${JSON.stringify(clientUrl)};
+    console.log(encryptCredential(${JSON.stringify(password)}));
+  `;
+  const options = { env: { ...process.env, HOME: home, USERPROFILE: home }, timeout: 10_000 };
+  const results = await Promise.all(
+    Array.from({ length: 4 }, () => execFileAsync(process.execPath, ['--input-type=module', '--eval', script], options))
+  );
+  for (const { stdout } of results) {
+    assert.equal(decryptCredential(stdout.trim(), configDir), password);
+  }
+  assert.deepEqual(await fs.readdir(configDir), ['machine.key']);
 });
 
-test('MoodleClient canAutoRelogin checks all necessary conditions', () => {
-  const client = createTestClient();
+test('legacy credentials support auto-login and upgrade on the next session save', async (t) => {
+  const { client, configDir } = createTestClient(t);
+  const password = 'legacy-test-password';
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', legacyMachineKey(), iv);
+  const ciphertext = cipher.update(password, 'utf8', 'hex') + cipher.final('hex');
+  const secret = `${iv.toString('hex')}:${cipher.getAuthTag().toString('hex')}:${ciphertext}`;
+  await fs.writeFile(client.sessionFile, JSON.stringify({ auth: { username: 'legacy_user', secret } }));
+  await client.init();
+
+  let loginArgs;
+  client.login = async (...args) => {
+    loginArgs = args;
+    return { success: true };
+  };
+  assert.equal(decryptCredential(secret, configDir), password);
+  assert.equal((await client.autoLogin()).success, true);
+  assert.deepEqual(loginArgs, ['legacy_user', password, { isAuto: true, saveCredentials: false }]);
+  await assert.rejects(fs.stat(path.join(configDir, 'machine.key')), { code: 'ENOENT' });
+
+  await client.saveSession();
+  const reloaded = new MoodleClient({ sessionFile: client.sessionFile });
+  await reloaded.init();
+  assert.match(reloaded.auth.secret, /^v2:/);
+  assert.deepEqual(reloaded.auth, client.auth);
+  assert.equal(reloaded.auth.username, 'legacy_user');
+  assert.equal(decryptCredential(reloaded.auth.secret, configDir), password);
+});
+
+test('encryptCredential and decryptCredential reject invalid inputs and tampering', (t) => {
+  const configDir = createTestDirectory(t);
+  for (const input of [null, '', undefined, 12345]) {
+    assert.equal(encryptCredential(input, configDir), null);
+  }
+  for (const input of [null, '', 'invalid', 'a:b:c', '00:11:22']) {
+    assert.equal(decryptCredential(input, configDir), null);
+  }
+
+  const valid = encryptCredential('testPassword123', configDir);
+  const [, iv, tag, data] = valid.split(':');
+  const flippedByte = (Number.parseInt(data.slice(0, 2), 16) ^ 1).toString(16).padStart(2, '0');
+  assert.equal(decryptCredential(`v2:${iv}:${tag.slice(0, 8)}:${data}`, configDir), null);
+  assert.equal(decryptCredential(`v2:${iv}:${tag}:${flippedByte}${data.slice(2)}`, configDir), null);
+  assert.equal(decryptCredential(`${iv}:${tag}:${data}`, configDir), null);
+});
+
+test('MoodleClient canAutoRelogin checks all necessary conditions', (t) => {
+  const { client, configDir } = createTestClient(t);
   assert.equal(client.canAutoRelogin(), false);
 
   client.auth = { username: 'testuser' };
   assert.equal(client.canAutoRelogin(), false);
 
-  client.auth = { username: 'testuser', secret: encryptCredential('secret123') };
+  client.auth = { username: 'testuser', secret: encryptCredential('secret123', configDir) };
   client.autoRelogin = true;
   assert.equal(client.canAutoRelogin(), true);
 
@@ -86,40 +164,27 @@ test('MoodleClient canAutoRelogin checks all necessary conditions', () => {
   assert.equal(client.canAutoRelogin(), false);
 });
 
-test('MoodleClient saveCredentials encrypts password and sets 0600 file mode', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-auth-test-'));
-  const sessionFile = path.join(tmpDir, 'session.json');
+test('MoodleClient saveCredentials encrypts password and sets 0600 file mode', async (t) => {
+  const { client, configDir } = createTestClient(t);
+  await client.saveCredentials('student_test', 'Pass#12345');
+  assert.equal(client.auth.username, 'student_test');
+  assert.match(client.auth.secret, /^v2:/);
+  assert.equal(decryptCredential(client.auth.secret, configDir), 'Pass#12345');
+  assert.equal(client.autoRelogin, true);
 
-  try {
-    const client = new MoodleClient({ sessionFile });
-    await client.saveCredentials('student_test', 'Pass#12345');
-
-    assert.equal(client.auth.username, 'student_test');
-    assert.ok(client.auth.secret);
-    assert.equal(decryptCredential(client.auth.secret), 'Pass#12345');
-    assert.equal(client.autoRelogin, true);
-
-    // Verify file content and permissions
-    const raw = await fs.readFile(sessionFile, 'utf8');
-    const parsed = JSON.parse(raw);
-    assert.equal(parsed.auth.username, 'student_test');
-    assert.equal(decryptCredential(parsed.auth.secret), 'Pass#12345');
-    assert.equal(parsed.autoRelogin, true);
-
-    const st = await fs.stat(sessionFile);
-    if (process.platform !== 'win32') {
-      assert.equal(st.mode & 0o777, 0o600);
-    }
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
+  const parsed = JSON.parse(await fs.readFile(client.sessionFile, 'utf8'));
+  assert.deepEqual(parsed.auth, client.auth);
+  assert.equal(parsed.autoRelogin, true);
+  if (process.platform !== 'win32') {
+    assert.equal((await fs.stat(client.sessionFile)).mode & 0o777, 0o600);
   }
 });
 
-test('MoodleClient autoLogin decrypts stored secret and performs login', async () => {
-  const client = createTestClient();
+test('MoodleClient autoLogin decrypts stored secret and performs login', async (t) => {
+  const { client, configDir } = createTestClient(t);
   client.auth = {
     username: 'auto_user',
-    secret: encryptCredential('correct_password'),
+    secret: encryptCredential('correct_password', configDir),
   };
   client.autoRelogin = true;
 
@@ -139,12 +204,12 @@ test('MoodleClient autoLogin decrypts stored secret and performs login', async (
   assert.equal(loginCalledWith.opts.saveCredentials, false);
 });
 
-test('MoodleClient checkStatus auto-relogs when session is missing and credentials are saved', async () => {
-  const client = createTestClient();
+test('MoodleClient checkStatus auto-relogs when session is missing and credentials are saved', async (t) => {
+  const { client, configDir } = createTestClient(t);
   client.sessionCookie = null;
   client.auth = {
     username: 'student_user',
-    secret: encryptCredential('student_pass'),
+    secret: encryptCredential('student_pass', configDir),
   };
   client.autoRelogin = true;
 
@@ -161,12 +226,12 @@ test('MoodleClient checkStatus auto-relogs when session is missing and credentia
   assert.equal(status.user.id, '12345');
 });
 
-test('MoodleClient checkStatus auto-relogs when server redirects to login', async () => {
-  const client = createTestClient();
+test('MoodleClient checkStatus auto-relogs when server redirects to login', async (t) => {
+  const { client, configDir } = createTestClient(t);
   client.sessionCookie = 'expired_cookie';
   client.auth = {
     username: 'student_user',
-    secret: encryptCredential('student_pass'),
+    secret: encryptCredential('student_pass', configDir),
   };
   client.autoRelogin = true;
 
@@ -201,12 +266,12 @@ test('MoodleClient checkStatus auto-relogs when server redirects to login', asyn
   }
 });
 
-test('MoodleClient checkStatus auto-relogs when server returns HTTP 500 on corrupted session', async () => {
-  const client = createTestClient();
+test('MoodleClient checkStatus auto-relogs when server returns HTTP 500 on corrupted session', async (t) => {
+  const { client, configDir } = createTestClient(t);
   client.sessionCookie = 'corrupted_session_cookie';
   client.auth = {
     username: 'student_user',
-    secret: encryptCredential('student_pass'),
+    secret: encryptCredential('student_pass', configDir),
   };
   client.autoRelogin = true;
 
@@ -240,12 +305,12 @@ test('MoodleClient checkStatus auto-relogs when server returns HTTP 500 on corru
   }
 });
 
-test('MoodleClient fetchWithAuth auto-relogs and retries on 302 or 200 login response', async () => {
-  const client = createTestClient();
+test('MoodleClient fetchWithAuth auto-relogs and retries on 302 or 200 login response', async (t) => {
+  const { client, configDir } = createTestClient(t);
   client.sessionCookie = 'stale_session';
   client.auth = {
     username: 'student_user',
-    secret: encryptCredential('student_pass'),
+    secret: encryptCredential('student_pass', configDir),
   };
   client.autoRelogin = true;
 
@@ -294,8 +359,8 @@ test('MoodleClient fetchWithAuth auto-relogs and retries on 302 or 200 login res
   }
 });
 
-test('MoodleClient fetchWithAuth updates sessionCookie on Set-Cookie header', async () => {
-  const client = createTestClient();
+test('MoodleClient fetchWithAuth updates sessionCookie on Set-Cookie header', async (t) => {
+  const { client } = createTestClient(t);
   client.sessionCookie = 'old_cookie';
 
   const origFetch = globalThis.fetch;
@@ -314,4 +379,45 @@ test('MoodleClient fetchWithAuth updates sessionCookie on Set-Cookie header', as
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('status text redacts the sesskey, including zero-argument status, and JSON preserves it', async (t) => {
+  const home = createTestDirectory(t);
+  const configDir = path.join(home, '.config', 'vsuee');
+  await fs.mkdir(configDir, { recursive: true, mode: 0o700 });
+  await fs.writeFile(path.join(configDir, 'session.json'), JSON.stringify({
+    sessionCookie: 'synthetic-session-cookie',
+  }), { mode: 0o600 });
+  const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+  const sesskey = 'SyntheticSesskey123';
+  const runStatus = (args, key = sesskey) => {
+    const html = key ? `<script>var M = {"sesskey":"${key}"};</script>` : '';
+    const script = `
+      globalThis.fetch = async () => new Response(${JSON.stringify(html)});
+      process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(cli))}, ...${JSON.stringify(args)}];
+      await import(${JSON.stringify(cli.href)});
+    `;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+
+  for (const args of [['status'], []]) {
+    const output = runStatus(args);
+    assert.ok(!output.includes(sesskey));
+    assert.match(output, /Sesskey:\s+present \(redacted\)/);
+  }
+  const status = JSON.parse(runStatus(['status', '--json']));
+  assert.equal(status.authenticated, true);
+  assert.equal(status.sesskey, sesskey);
+  assert.equal(status.autoRelogin, false);
+  await fs.writeFile(path.join(configDir, 'session.json'), JSON.stringify({
+    sessionCookie: 'synthetic-session-cookie',
+  }), { mode: 0o600 });
+  assert.match(runStatus(['status'], null), /Sesskey:\s+N\/A/);
 });

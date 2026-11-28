@@ -10,8 +10,8 @@ If you are an AI coding assistant (Antigravity, Codex, Claude Code, Cursor, GitH
 
 ### A. Strict Credential & Secret Sanitization
 - **NEVER hardcode, log, or commit user passwords, student IDs, session cookies, or CSRF tokens.**
-- User credentials must **only** reside in the machine-bound, encrypted configuration file at `~/.config/vsuee/session.json` with POSIX permissions `0600`.
-- All password persistence uses machine-bound AES-256-GCM encryption via `getMachineKey()` in `lib/moodle-client.mjs`.
+- Saved passwords reside encrypted in `~/.config/vsuee/session.json`. The session file and separate `machine.key` use POSIX permissions `0600`.
+- Password persistence uses AES-256-GCM via `encryptCredential()` in `lib/moodle-client.mjs`. Keep the keyfile, session cookie, and sesskey out of logs and commits.
 - Test fixtures in `test/` must **only** use sanitized mock strings (e.g. `'test-secret-password-123'`). Never use live portal passwords or actual student IDs in unit tests.
 
 ### B. Academic Integrity & Safety Gates

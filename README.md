@@ -17,7 +17,7 @@ Engineered for students, researchers, and autonomous coding agents (Gemini CLI, 
 - 🔄 **Intelligent Snapshot Diffing**: Detects newly uploaded lecture notes, unhidden exam topics, and moved deadlines with surgical change reporting (`vsuee sync`, `vsuee diff`).
 - 📅 **RFC 5545 iCalendar Export**: Exports all course deadlines and quiz windows into standard `.ics` files with 24-hour `VALARM` notifications for Apple Calendar, Google Calendar, and Microsoft Outlook.
 - 🚀 **Parallel Batch Downloads**: High-speed concurrent downloads with bounded worker pools, progress indicators, MIME type detection, and incremental deduplication.
-- 🔐 **Machine-Bound AES-256-GCM Session Storage**: Encrypts credentials and sessions with a machine-derived key stored at `~/.config/vsuee/session.json` (`chmod 0600`). Automatically handles background re-authentication on 6-hour sliding window timeouts.
+- 🔐 **Encrypted Password Storage**. Encrypts the saved password in `~/.config/vsuee/session.json` using AES-256-GCM and a separate local keyfile. Supports background re-authentication on 6-hour sliding window timeouts.
 - 📸 **Targeted Visual Proof**: Playwright fallback to capture crisp element screenshots (`--selector`) or full-page captures for quiz timers, submission tables, and grades.
 - 🤖 **Agent-Ready Native Skill**: Includes a standardized [`SKILL.md`](skills/vsuee/SKILL.md) specification enabling AI agents to read lecture pages, inspect rubrics, verify submission statuses, and monitor updates autonomously.
 - 🌐 **Cross-Platform**: Fully supported across macOS, Linux, and Windows with zero platform lock-in.
@@ -165,7 +165,7 @@ Once installed, agents will automatically discover `vsuee` commands when asked q
 
 | Command | Description |
 | :--- | :--- |
-| `vsuee status` | Inspect connection health, student profile, sesskey, and auto-relogin status |
+| `vsuee status` | Inspect connection health, student profile, sesskey presence, and auto-relogin status |
 | `vsuee login` | Log in with student credentials (stores encrypted secret for auto-relogin) |
 | `vsuee login --no-save-credentials` | Log in without persisting credentials |
 | `vsuee login-browser` | Open interactive Chromium window to log in and capture session cookie |
@@ -309,9 +309,9 @@ vsuee daemon status
 ## Security & Privacy
 
 1. **Local-Only Storage**: All sessions, hashes, and configuration live in `~/.config/vsuee/`. No telemetry, analytics, or third-party servers are used.
-2. **Machine-Bound AES-256-GCM Encryption**: Stored credentials are encrypted with a 256-bit key derived deterministically from the local machine's identity and user context. Encrypted payloads cannot be decrypted if copied to another machine.
-3. **Strict File Permissions**: The session and snapshot files are written with `0600` permissions (read/write by the owner only).
-4. **Credential Masking**: Command logs, diff summaries, and JSON outputs never expose plaintext passwords.
+2. **Saved Password Encryption.** Version 2 encrypts the saved password with AES-256-GCM using a separate random secret in `~/.config/vsuee/machine.key`. Anyone with both files can decrypt the password. Existing saved passwords remain usable and upgrade on the next session save.
+3. **File Permissions.** On POSIX systems, the key, session, and snapshot files are written with `0600` permissions. The session cookie and sesskey are stored as plaintext in the session file.
+4. **Credential Masking.** Command logs, diff summaries, and JSON outputs never expose plaintext passwords. The text form of `vsuee status` redacts the sesskey. Its JSON output and `vsuee session get` can expose session secrets.
 
 ---
 

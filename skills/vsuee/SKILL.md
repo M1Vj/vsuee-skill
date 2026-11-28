@@ -318,7 +318,7 @@ vsuee daemon uninstall
 ```
 
 ### 10. Seamless Background Auto-Relogin & Sliding Window Keep-Alive
-Moodle sessions expire after idle timeouts or overnight. The toolkit automatically encrypts login details with a machine-bound AES-256-GCM key and transparently recovers expired sessions without human intervention:
+Moodle sessions expire after idle timeouts or overnight. The toolkit encrypts saved passwords with AES-256-GCM using a separate local keyfile and automatically recovers expired sessions.
 1. **Configuring Saved Credentials**:
    ```bash
    # Saved automatically on standard login:
@@ -381,6 +381,6 @@ Students can submit completed assignment files or online text directly from thei
   - Submissions require explicit human confirmation (`[y/N]`) in interactive terminals, or explicit `--yes` / `--confirm` in automated agent workflows.
   - Submissions default to draft mode to protect students from premature finalization.
 - **Privacy & Security**:
-  - Credentials and session cookies are stored locally in `~/.config/vsuee/session.json` (`chmod 0600`) encrypted with machine-bound AES-256-GCM.
+  - The saved password in `~/.config/vsuee/session.json` is encrypted with AES-256-GCM using the secret in `machine.key`. Both files use mode `0600` on POSIX systems. The cookie and sesskey in the session file are plaintext. Treat `vsuee status --json` and `vsuee session get` output as sensitive.
   - Never commit passwords, tokens, or personal student data to Git repositories.
 
