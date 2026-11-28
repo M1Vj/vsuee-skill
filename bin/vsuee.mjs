@@ -259,7 +259,7 @@ async function main() {
           if (status.authenticated) {
             console.log(` Status:       CONNECTED & AUTHENTICATED`);
             console.log(` User:         ${status.user?.fullname || 'Student'} (ID: ${status.user?.id || 'N/A'})`);
-            console.log(` Sesskey:      ${status.sesskey || 'N/A'}`);
+            console.log(` Sesskey:      ${status.sesskey ? 'present (redacted)' : 'N/A'}`);
             console.log(` Server:       ${status.serverUrl}`);
             const autoReloginStr = client.canAutoRelogin()
               ? 'ENABLED (Background re-auth on session timeout)'
