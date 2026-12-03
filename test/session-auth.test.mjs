@@ -403,13 +403,33 @@ test('session clear reports local removal failure and is idempotent when the fil
     assert.ifError(result.error);
     return result;
   }
+  const absent = clear();
+  assert.equal(absent.status, 0, absent.stderr);
+  assert.equal(absent.stderr, '');
+  await assert.rejects(fs.stat(configDir), { code: 'ENOENT' });
+
+  // An invalid ancestor must not expose a stack trace or the private home path.
+  const configAncestor = path.join(home, '.config');
+  await fs.writeFile(configAncestor, 'fixture');
+  const blocked = clear();
+  assert.ok([0, 1].includes(blocked.status));
+  assert.equal(blocked.stderr.includes(home), false);
+  if (blocked.status === 1) {
+    assert.equal(blocked.stdout, '');
+    assert.equal(blocked.stderr.trim(), '[VSUEE Error] Could not remove the saved VSUEE session file.');
+  } else {
+    assert.equal(blocked.stderr, '');
+    assert.match(blocked.stdout, /Cleared saved VSUEE session/);
+  }
+  assert.equal(await fs.readFile(configAncestor, 'utf8'), 'fixture');
+  await fs.unlink(configAncestor);
+
   // Unlink must not remove a directory in place of the expected session file.
   await fs.mkdir(sessionFile, { recursive: true });
   const failed = clear();
   assert.equal(failed.status, 1);
   assert.equal(failed.stdout, '');
-  assert.match(failed.stderr, /Could not remove the saved VSUEE session file/);
-  assert.doesNotMatch(failed.stderr, /Unexpected external fetch/);
+  assert.equal(failed.stderr.trim(), '[VSUEE Error] Could not remove the saved VSUEE session file.');
   assert.ok((await fs.stat(sessionFile)).isDirectory());
 
   await fs.rmdir(sessionFile);

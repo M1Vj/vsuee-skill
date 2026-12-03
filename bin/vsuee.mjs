@@ -221,7 +221,8 @@ async function main() {
 
   const isJson = args.includes('--json');
   const client = new MoodleClient();
-  await client.init();
+  // Local clearing does not need to load credentials or create the config directory.
+  if (command !== 'session' || args[1] !== 'clear') await client.init();
 
   const getArg = (flag, alias = null) => {
     for (let i = 0; i < args.length; i++) {
