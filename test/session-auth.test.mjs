@@ -610,3 +610,47 @@ test('status text redacts the sesskey, including zero-argument status, and JSON 
   }), { mode: 0o600 });
   assert.match(runStatus(['status'], null), /Sesskey:\s+N\/A/);
 });
+
+test('credentials status emits only booleans in JSON mode without changing saved state', async (t) => {
+  const home = createTestDirectory(t);
+  const config = path.join(home, '.config', 'vsuee');
+  const session = path.join(config, 'session.json');
+  await fs.mkdir(config, { recursive: true, mode: 0o700 });
+  const cli = fileURLToPath(new URL('../bin/vsuee.mjs', import.meta.url));
+  const run = (args) => {
+    const result = spawnSync(process.execPath, [cli, ...args], {
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    return result.stdout;
+  };
+
+  for (const hasSavedCredentials of [false, true]) {
+    for (const autoRelogin of [false, true]) {
+      const fixture = JSON.stringify({
+        auth: hasSavedCredentials ? { username: 'synthetic-user', secret: 'synthetic-value' } : null,
+        autoRelogin,
+      });
+      await fs.writeFile(session, fixture, { mode: 0o600 });
+
+      const expected = { hasSavedCredentials, autoRelogin };
+      for (const args of [
+        ['credentials', 'status', '--json'],
+        ['--json', 'credentials', 'status'],
+        ['credentials', '--json', 'status'],
+        ['credentials', '--json'],
+      ]) {
+        assert.deepEqual(JSON.parse(run(args)), expected);
+      }
+
+      const expectedText = hasSavedCredentials ? 'Present for "synthetic-user"' : 'None';
+      assert.ok(run(['credentials', 'status']).includes(`Saved credentials: ${expectedText}`));
+      assert.equal(await fs.readFile(session, 'utf8'), fixture);
+      assert.deepEqual(await fs.readdir(config), ['session.json']);
+    }
+  }
+});

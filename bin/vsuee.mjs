@@ -398,7 +398,11 @@ async function main() {
       }
 
       case 'credentials': {
-        const sub = args[1] || 'status';
+        // Normalize the global JSON flag only for the read-only status command.
+        const statusArgs = args.filter(arg => arg !== '--json');
+        const statusOnly = statusArgs[0] === 'credentials' &&
+          (statusArgs.length === 1 || (statusArgs.length === 2 && statusArgs[1] === 'status'));
+        const sub = statusOnly ? 'status' : args[1] || 'status';
         if (sub === 'set' || sub === 'save') {
           let username = args[2] || getArg('--user') || process.env.VSUEE_USERNAME;
           let password = args[3] || getArg('--pass') || process.env.VSUEE_PASSWORD;
@@ -416,8 +420,15 @@ async function main() {
           console.log(`Encrypted credentials saved for user "${username}". Auto-relogin is ENABLED.`);
         } else if (sub === 'status') {
           const hasCreds = Boolean(client.auth?.username && client.auth?.secret);
-          console.log(`Saved credentials: ${hasCreds ? `Present for "${client.auth.username}"` : 'None'}`);
-          console.log(`Auto-relogin:      ${client.autoRelogin ? 'ENABLED' : 'DISABLED'}`);
+          if (isJson) {
+            console.log(JSON.stringify({
+              hasSavedCredentials: hasCreds,
+              autoRelogin: Boolean(client.autoRelogin),
+            }, null, 2));
+          } else {
+            console.log(`Saved credentials: ${hasCreds ? `Present for "${client.auth.username}"` : 'None'}`);
+            console.log(`Auto-relogin:      ${client.autoRelogin ? 'ENABLED' : 'DISABLED'}`);
+          }
         } else if (sub === 'clear' || sub === 'remove') {
           client.auth = null;
           client.autoRelogin = false;
