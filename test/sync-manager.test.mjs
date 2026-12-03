@@ -696,7 +696,7 @@ test('buildSnapshot requests complete collections and preserves successful singl
     ]);
     calls.length = 0;
     const snapshot = await sm.buildSnapshot({ client, baseSnapshot: base, courseId: 10 });
-    assert.deepEqual(calls, [['assignments', 10, { strict: true }], ['timeline', 30, { strict: true }]]);
+    assert.deepEqual(calls, [['assignments', 10, { strict: true }], ['timeline', 30, { strict: true, requireStructured: true }]]);
     assert.deepEqual(snapshot.assignments.map(a => a.id), [52, 51]);
     assert.equal(snapshot.timeline[0].formattedtime, 'Later');
     assert.deepEqual(snapshot.courses.map(c => c.id), [10, 20]);
