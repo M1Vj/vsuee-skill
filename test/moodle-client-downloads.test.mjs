@@ -563,6 +563,28 @@ test('MoodleClient exportCalendarIcs creates valid .ics file with events', async
   }
 });
 
+test('exportCalendarIcs does not turn unreadable assignment dates into current deadlines', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-invalid-deadline-'));
+  const client = new MoodleClient();
+  client.getTimeline = async () => [];
+  client.getAssignments = async () => [
+    { id: 1, name: 'Unreadable deadline', duedate: 'synthetic unreadable date' },
+    { id: 2, name: 'Unreadable duplicate', duedate: 'synthetic unreadable date' },
+    { id: 2, name: 'Valid deadline', duedate: '2026-12-12T12:00:00+08:00' },
+  ];
+
+  try {
+    const { savedPath, eventCount } = await client.exportCalendarIcs(path.join(dir, 'deadlines.ics'));
+    const content = await fs.readFile(savedPath, 'utf8');
+    assert.equal(eventCount, 1);
+    assert.doesNotMatch(content, /Unreadable deadline|Unreadable duplicate/);
+    assert.match(content, /DTSTART:20261212T040000Z\r?\n/);
+    assert.match(content, /SUMMARY:Valid deadline Due\r?\n/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('foldIcsLine strictly respects RFC 5545 75-octet limit with UTF-8 multi-byte characters', () => {
   const lineWithUnicode = 'DESCRIPTION:Malugod na pagbati! Ito ay pagsusulit ukol sa mga aralin: 📝 Distributed Systems — Architecture & Synchronization (2026). Pakisuyong magpasa bago matapos ang takdang araw!';
   const folded = foldIcsLine(lineWithUnicode);
