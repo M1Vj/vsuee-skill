@@ -668,6 +668,34 @@ test('foldIcsLine strictly respects RFC 5545 75-octet limit with UTF-8 multi-byt
   assert.equal(unfolded, lineWithUnicode);
 });
 
+test('foldIcsLine round-trips UTF-8 at first and continuation boundaries', () => {
+  // Enumerate byte-boundary positions using characters of every UTF-8 width,
+  // plus a combining sequence and literal whitespace in the content.
+  for (const token of ['a', 'é', '漢', '📝', 'e\u0301', ' \t']) {
+    for (let offset = -4; offset <= 4; offset++) {
+      for (const boundary of [75, 149, 223]) {
+        const prefix = 'DESCRIPTION:';
+        const before = prefix + 'x'.repeat(boundary + offset - prefix.length);
+        for (const tail of ['', ' \tá日🌐'.repeat(12)]) {
+          const line = before + token + tail;
+          const label = `${JSON.stringify(token)}, offset ${offset}, boundary ${boundary}, tail ${!!tail}`;
+          const folded = foldIcsLine(line);
+          const physical = folded.split('\r\n');
+
+          if (Buffer.byteLength(line, 'utf8') <= 75) assert.equal(folded, line, label);
+          for (const [index, part] of physical.entries()) {
+            const bytes = Buffer.from(part, 'utf8');
+            assert.ok(bytes.length <= 75, label);
+            assert.equal(bytes.toString('utf8'), part, label);
+            if (index > 0) assert.match(part, /^[ \t]./u, label);
+          }
+          assert.equal(folded.replace(/\r\n[ \t]/g, ''), line, label);
+        }
+      }
+    }
+  }
+});
+
 test('formatIcsDate handles unix timestamps in seconds, 10-digit strings, and RFC 5545 strings', () => {
   // 1788753600 seconds = 2026-09-07T04:00:00.000Z
   assert.equal(formatIcsDate(1788753600), '20260907T040000Z');
