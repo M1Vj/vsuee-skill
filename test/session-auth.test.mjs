@@ -381,6 +381,49 @@ test('MoodleClient fetchWithAuth updates sessionCookie on Set-Cookie header', as
   }
 });
 
+test('session clear reports local removal failure and is idempotent when the file is absent', async (t) => {
+  const home = createTestDirectory(t);
+  const configDir = path.join(home, '.config', 'vsuee');
+  const sessionFile = path.join(configDir, 'session.json');
+  const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+  const script = `
+    globalThis.fetch = () => {
+      process.stderr.write('Unexpected external fetch');
+      throw new Error('Unexpected external fetch');
+    };
+    process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(cli))}, 'session', 'clear'];
+    await import(${JSON.stringify(cli.href)});
+  `;
+  const env = { HOME: home, USERPROFILE: home, TZ: 'UTC' };
+  if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+  function clear() {
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env, encoding: 'utf8', timeout: 10_000,
+    });
+    assert.ifError(result.error);
+    return result;
+  }
+  // Unlink must not remove a directory in place of the expected session file.
+  await fs.mkdir(sessionFile, { recursive: true });
+  const failed = clear();
+  assert.equal(failed.status, 1);
+  assert.equal(failed.stdout, '');
+  assert.match(failed.stderr, /Could not remove the saved VSUEE session file/);
+  assert.doesNotMatch(failed.stderr, /Unexpected external fetch/);
+  assert.ok((await fs.stat(sessionFile)).isDirectory());
+
+  await fs.rmdir(sessionFile);
+  await fs.writeFile(sessionFile, JSON.stringify({ sessionCookie: 'synthetic-only' }), { mode: 0o600 });
+  for (let i = 0; i < 2; i++) {
+    const result = clear();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    assert.match(result.stdout, /Cleared saved VSUEE session/);
+    await assert.rejects(fs.stat(sessionFile), { code: 'ENOENT' });
+  }
+});
+
+
 test('status text redacts the sesskey, including zero-argument status, and JSON preserves it', async (t) => {
   const home = createTestDirectory(t);
   const configDir = path.join(home, '.config', 'vsuee');
