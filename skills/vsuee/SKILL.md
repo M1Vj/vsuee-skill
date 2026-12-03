@@ -54,7 +54,7 @@ Course snapshots and diff baselines live at:
 | `vsuee diff` | Inspect differences between last two local sync snapshots |
 | `vsuee diff --live` | Live diff comparing remote portal against local snapshot without overwriting |
 | `vsuee watch` | Continuous monitor daemon loop checking for last-minute instructor updates |
-| `vsuee watch --interval <m>` | Set watch polling interval in minutes (default: 15) |
+| `vsuee watch --interval <m>` | Set watch polling interval from 1 to 35,791 minutes (default: 15) |
 | `vsuee watch --download-new` | Auto-download new/updated lecture slides/materials as soon as uploaded |
 | `vsuee watch --no-notify` | Disable desktop notifications |
 | `vsuee watch --once` | Run a single watch verification check; exits nonzero if the check fails |

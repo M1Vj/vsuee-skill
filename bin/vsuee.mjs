@@ -1570,8 +1570,14 @@ async function main() {
       case 'watch':
       case 'monitor': {
         const sm = new SyncManager();
-        const intervalMins = parseFloat(getArg('--interval') || '15');
-        const intervalMs = Math.max(1, intervalMins) * 60 * 1000;
+        const hasInterval = args.some(arg => arg === '--interval' || arg.startsWith('--interval='));
+        const intervalMins = hasInterval ? Number(getArg('--interval')) : 15;
+        // Node replaces invalid or overflowing timer delays with 1 ms.
+        const maxIntervalMins = Math.floor(2_147_483_647 / 60_000);
+        if (!Number.isFinite(intervalMins) || intervalMins < 1 || intervalMins > maxIntervalMins) {
+          throw new Error(`--interval must be a number from 1 to ${maxIntervalMins} minutes.`);
+        }
+        const intervalMs = intervalMins * 60_000;
         const all = args.includes('--all') || args.includes('-a');
         const courseId = getArg('--course') || getPositionalArg(1);
         const downloadNew = args.includes('--download-new');
