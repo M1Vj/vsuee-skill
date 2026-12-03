@@ -60,7 +60,7 @@ Always verify changes locally with the hermetic offline test suite:
 ```bash
 npm run test:unit
 ```
-This runs 59 offline unit tests in <5 seconds without touching external networks.
+This runs the configured offline unit suite without live portal credentials.
 
 ### Running Live Integration Tests (Opt-in)
 To run live end-to-end integration tests against the live portal:
@@ -69,10 +69,20 @@ VSUEE_LIVE_TEST=1 npm run test:live
 ```
 These tests dynamically discover the student's enrolled courses, activities, and timeline without hardcoding course or module IDs.
 
-### Syntax & Lint Checks
+### Syntax Checks
+
+From the repository root in a POSIX shell, check each module separately. A single
+`node --check` invocation parses only its first script argument.
+
 ```bash
-node --check bin/vsuee.mjs lib/*.mjs test/*.test.mjs
+(
+  for file in bin/*.mjs lib/*.mjs scripts/*.mjs test/*.mjs; do
+    node --check "$file" || exit 1
+  done
+)
 ```
+
+This parses the files without executing them and does not replace the unit suite.
 
 ---
 
