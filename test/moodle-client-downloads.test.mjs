@@ -585,6 +585,72 @@ test('exportCalendarIcs does not turn unreadable assignment dates into current d
   }
 });
 
+test('exportCalendarIcs prefers a confirmed timeline assignment due instant, not other event types', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-timeline-due-'));
+  const client = new MoodleClient();
+  const epoch = Date.parse('2026-12-12T04:00:00Z') / 1000;
+  const event = (id, instance, course, eventtype = 'due', timestart = epoch) => ({
+    id, name: `Timeline ${id}`, instance, eventtype, timestart,
+    modulename: 'assign', course: { id: course },
+  });
+  client.callAjax = async () => ({ events: [
+    event(101, 1, 5), event(102, 2, 5, 'gradingdue'), event(103, 3, 6),
+    event(104, 4, 5), event(105, 4, 5, 'due', epoch + 3600),
+  ] });
+  client.getAssignments = async () => [1, 2, 3, 4].map(id => ({
+    id, courseid: 5, name: `Assignment ${id}`, duedate: '2026-12-12T15:00:00Z',
+  }));
+
+  try {
+    const { savedPath, eventCount } = await client.exportCalendarIcs(path.join(dir, 'deadlines.ics'));
+    const content = await fs.readFile(savedPath, 'utf8');
+    assert.equal(eventCount, 8);
+    assert.match(content, /UID:vsuee-timeline-101@elearning\.vsu\.edu\.ph\r?\nDTSTAMP:[^\r\n]+\r?\nDTSTART:20261212T040000Z/);
+    assert.doesNotMatch(content, /SUMMARY:Assignment 1 Due/);
+    for (const id of [2, 3, 4]) assert.match(content, new RegExp(`SUMMARY:Assignment ${id} Due`));
+    const [{ assignmentDueModuleId }] = await client.getTimeline();
+    assert.equal(assignmentDueModuleId, undefined);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('exportCalendarIcs confirms a native deadline only when its emitted UTC start matches', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-native-due-'));
+  const epoch = Date.parse('2026-12-12T04:00:00Z') / 1000;
+  try {
+    for (const [label, start, expectedCount] of [
+      ['exact UTC', '20261212T040000Z', 1],
+      ['different UTC', '20261212T050000Z', 2],
+      ['floating', '20261212T040000', 2],
+    ]) {
+      await t.test(label, async () => {
+        const client = new MoodleClient();
+        client.sesskey = 'synthetic-fixture';
+        client.fetchWithAuth = async () => ({ ok: true, text: async () => [
+          'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:101@example.invalid',
+          `DTSTART:${start}`, 'DTEND:20261212T060000Z', 'SUMMARY:Native deadline',
+          'END:VEVENT', 'END:VCALENDAR',
+        ].join('\r\n') });
+        client.callAjax = async () => ({ events: [
+          { id: 101, name: 'Timeline deadline', instance: 1, eventtype: 'due',
+            timestart: epoch, modulename: 'assign', course: { id: 5 } },
+        ] });
+        client.getAssignments = async () => [
+          { id: 1, courseid: 5, name: 'Fallback deadline', duedate: '2026-12-12T15:00:00Z' },
+        ];
+        const { savedPath, eventCount } = await client.exportCalendarIcs(path.join(dir, label + '.ics'));
+        const content = await fs.readFile(savedPath, 'utf8');
+        assert.equal(eventCount, expectedCount);
+        assert.match(content, /SUMMARY:Native deadline/);
+        assert.equal(content.includes('SUMMARY:Fallback deadline Due'), expectedCount === 2);
+      });
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('foldIcsLine strictly respects RFC 5545 75-octet limit with UTF-8 multi-byte characters', () => {
   const lineWithUnicode = 'DESCRIPTION:Malugod na pagbati! Ito ay pagsusulit ukol sa mga aralin: 📝 Distributed Systems — Architecture & Synchronization (2026). Pakisuyong magpasa bago matapos ang takdang araw!';
   const folded = foldIcsLine(lineWithUnicode);
