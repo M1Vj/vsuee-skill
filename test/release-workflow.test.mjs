@@ -200,6 +200,20 @@ test("local installation ignores inherited npm routing configuration", () => {
     );
 });
 
+test("local release smoke verifies the tarball without registry access", () => {
+    const installationDirectory = path.join(tmpdir(), "isolated-install");
+    const packagePath = "/tmp/vsuee-skill.tgz";
+    const args = createLocalInstallArguments(installationDirectory, packagePath);
+
+    assert.ok(args.includes("--offline"));
+    assert.ok(args.includes("--omit=peer"));
+    assert.ok(args.includes("--no-audit"));
+    assert.ok(args.includes("--no-update-notifier"));
+    assert.ok(args.includes("--no-fund"));
+    assert.ok(args.includes("--ignore-scripts"));
+    assert.equal(args.at(-1), packagePath);
+});
+
 test("tarball copy rejects existing and dangling destination symlinks", (t) => {
     const sandbox = mkdtempSync(path.join(tmpdir(), "vsuee-pack-link-"));
     const sourcePath = path.join(sandbox, "source.tgz");
