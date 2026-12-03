@@ -565,10 +565,22 @@ test('MoodleClient exportCalendarIcs creates valid .ics file with events', async
   }
 });
 
+function runVsueeCliFixture(home, setup, args) {
+  const env = { HOME: home, USERPROFILE: home, TZ: 'UTC' };
+  if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+  const output = spawnSync(process.execPath, ['--input-type=module', '--eval', setup, '--', ...args], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    encoding: 'utf8',
+    env,
+    timeout: 10000,
+  });
+  assert.ifError(output.error);
+  return output;
+}
+
 test('calendar CLI export writes one JSON document and retains human progress', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-cli-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const repository = fileURLToPath(new URL('..', import.meta.url));
   const setup = `
     import { MoodleClient } from './lib/moodle-client.mjs';
     globalThis.fetch = () => {
@@ -582,13 +594,8 @@ test('calendar CLI export writes one JSON document and retains human progress', 
       '--no-assignments', '--export', ...process.argv.slice(1)];
     await import('./bin/vsuee.mjs');
   `;
-  const env = { HOME: dir, USERPROFILE: dir, TZ: 'UTC' };
-  if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
   function runCalendar(filename, flags) {
-    const output = spawnSync(process.execPath, ['--input-type=module', '--eval', setup,
-      '--', filename, ...flags], { cwd: repository, encoding: 'utf8', env, timeout: 10000 });
-    assert.ifError(output.error);
-    return output;
+    return runVsueeCliFixture(dir, setup, [filename, ...flags]);
   }
   function exportCalendar(filename, flags) {
     const output = runCalendar(filename, flags);
@@ -615,6 +622,66 @@ test('calendar CLI export writes one JSON document and retains human progress', 
   const error = JSON.parse(failure.stderr);
   assert.equal(error.error, true);
   assert.ok(error.message);
+});
+
+test('media CLI commands keep stdout machine readable in JSON mode', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-media-cli-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const setup = `
+    import fs from 'node:fs/promises';
+    import path from 'node:path';
+    import { MoodleClient } from './lib/moodle-client.mjs';
+    import { BrowserRunner } from './lib/browser-runner.mjs';
+    globalThis.fetch = () => {
+      process.stderr.write('Unexpected external fetch');
+      throw new Error('Unexpected external fetch');
+    };
+    async function record(action, target, destination, isDirectory = false) {
+      const savedPath = isDirectory ? path.join(destination, 'fixture.media') : destination;
+      const payload = action + ':' + target;
+      await fs.mkdir(path.dirname(savedPath), { recursive: true });
+      await fs.writeFile(savedPath, payload);
+      return {
+        action, target, savedPath, destination, outputPath: savedPath,
+        name: 'Media fixture', title: 'Media fixture', course: 'Media fixture',
+        size: Buffer.byteLength(payload), downloadCount: 1, totalFound: 1,
+        downloaded: 1, skipped: 0, errors: [], images: [],
+      };
+    }
+    MoodleClient.prototype.downloadModule = (target, dest) => record('module', target, dest);
+    MoodleClient.prototype.downloadCourseMaterials = (target, dest) => record('course', target, dest, true);
+    MoodleClient.prototype.downloadImagesFromTarget = (target, dest) => record('images', target, dest, true);
+    BrowserRunner.prototype.captureScreenshot = (target, out) => record('screenshot', target, out);
+    process.argv = [process.execPath, 'bin/vsuee.mjs', ...process.argv.slice(1)];
+    await import('./bin/vsuee.mjs');
+  `;
+  const cases = [
+    ['file', ['file', '11'], 'module', '11', '--dest', false, /Downloading file\/module/],
+    ['module download', ['download', '--mod', '12'], 'module', '12', '--dest', false, /Downloading module/],
+    ['course download', ['download', '13'], 'course', '13', '--dest', true, /Fetching course materials/],
+    ['images', ['images', 'page', '14'], 'images', 'page 14', '--dest', true, /Extracting content images/],
+    ['screenshot', ['screenshot', 'course', '15'], 'screenshot', 'course 15', '--out', false, /Capturing screenshot/],
+  ];
+  for (const [name, args, action, target, option, isDirectory, progress] of cases) {
+    await t.test(name, async () => {
+      const destination = path.join(dir, name + ' JSON fixture');
+      const parsed = runVsueeCliFixture(dir, setup, [...args, option, destination, '--json']);
+      assert.equal(parsed.status, 0, parsed.stderr);
+      assert.equal(parsed.stderr, '');
+      const savedPath = isDirectory ? path.join(destination, 'fixture.media') : destination;
+      const result = JSON.parse(parsed.stdout);
+      assert.equal(result.action, action);
+      assert.equal(result.target, target);
+      assert.equal(result.savedPath, savedPath);
+      assert.equal(await fs.readFile(savedPath, 'utf8'), action + ':' + target);
+
+      const humanDest = path.join(dir, name + ' human fixture');
+      const human = runVsueeCliFixture(dir, setup, [...args, option, humanDest]);
+      assert.equal(human.status, 0, human.stderr);
+      assert.equal(human.stderr, '');
+      assert.match(human.stdout, progress);
+    });
+  }
 });
 
 test('exportCalendarIcs does not turn unreadable assignment dates into current deadlines', async () => {

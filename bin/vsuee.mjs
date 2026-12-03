@@ -1380,7 +1380,7 @@ async function main() {
         const dest = getArg('--dest') || undefined;
         const force = args.includes('--force');
         const type = getArg('--type') || undefined;
-        console.log(`Downloading file/module from ${target}...`);
+        if (!isJson) console.log(`Downloading file/module from ${target}...`);
         const result = await client.downloadModule(target, dest, { force, typeFilter: type });
         if (isJson) {
           console.log(JSON.stringify(result, null, 2));
@@ -1410,7 +1410,7 @@ async function main() {
         const includeAssign = args.includes('--include-assign');
 
         if (modId) {
-          console.log(`Downloading module ${modId}...`);
+          if (!isJson) console.log(`Downloading module ${modId}...`);
           const result = await client.downloadModule(modId, dest, { force, typeFilter: type });
           if (isJson) {
             console.log(JSON.stringify(result, null, 2));
@@ -1436,7 +1436,7 @@ async function main() {
         }
 
         const concurrency = parseInt(getArg('--concurrency', '-c') || '4', 10);
-        console.log(`Fetching course materials for course ${courseId}${section ? ` (section: ${section})` : ''} [parallel streams: ${concurrency}]...`);
+        if (!isJson) console.log(`Fetching course materials for course ${courseId}${section ? ` (section: ${section})` : ''} [parallel streams: ${concurrency}]...`);
         let progress = null;
         const result = await client.downloadCourseMaterials(courseId, dest, {
           force,
@@ -2027,7 +2027,7 @@ ${progArgsXml}
         const section = getArg('--section') || undefined;
         const concurrency = parseInt(getArg('--concurrency', '-c') || '4', 10);
 
-        console.log(`Extracting content images from ${target}${deep ? ' (deep scan enabled)' : ''}${section ? ` (section: ${section})` : ''} [parallel streams: ${concurrency}]...`);
+        if (!isJson) console.log(`Extracting content images from ${target}${deep ? ' (deep scan enabled)' : ''}${section ? ` (section: ${section})` : ''} [parallel streams: ${concurrency}]...`);
         let progress = null;
         const result = await client.downloadImagesFromTarget(target, dest, {
           deep,
@@ -2109,7 +2109,7 @@ ${progArgsXml}
         const selectorTimeout = getArg('--selector-timeout') ? parseInt(getArg('--selector-timeout'), 10) : undefined;
 
         const runner = new BrowserRunner({ sessionCookie: client.sessionCookie });
-        console.log(`Capturing screenshot of ${target}${selector ? ` (element: "${selector}")` : section ? ` (section: ${section})` : ''}...`);
+        if (!isJson) console.log(`Capturing screenshot of ${target}${selector ? ` (element: "${selector}")` : section ? ` (section: ${section})` : ''}...`);
         const shot = await runner.captureScreenshot(target, out, {
           selector,
           section,
