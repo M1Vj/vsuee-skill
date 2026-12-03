@@ -1524,7 +1524,7 @@ async function main() {
 
             // Auto-download new materials if requested
             let downloadSummary = null;
-            if (downloadNew && diffResult.hasChanges) {
+            if (!stopped && downloadNew && diffResult.hasChanges) {
               downloadSummary = await sm.autoDownloadNewMaterials(client, diffResult, dest);
             }
 
@@ -1621,8 +1621,11 @@ async function main() {
           try {
             await sm.withSnapshotWriter(async save => {
               await client.ensureAuthenticated();
+              if (!running) return;
               const oldSnapshot = await sm.getLatestSnapshot();
+              if (!running) return;
               const newSnapshot = await sm.buildSnapshot({ client, includeHidden: all, courseId, requireCompleteCourses: once });
+              if (!running) return;
               const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
 
               if (diffResult.hasChanges) {
@@ -1635,6 +1638,7 @@ async function main() {
 
                 if (downloadNew) {
                   const dl = await sm.autoDownloadNewMaterials(client, diffResult, dest);
+                  if (!running) return;
                   if (dl.downloaded > 0) {
                     console.log(`📥 Auto-downloaded ${dl.downloaded} new file(s).\n`);
                   }

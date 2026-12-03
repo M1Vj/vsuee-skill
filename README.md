@@ -254,7 +254,7 @@ Once installed, agents will automatically discover `vsuee` commands when asked q
 
 A malformed snapshot is reported instead of silently replaced. Keep a copy of the named file from `~/.config/vsuee/snapshots/` before moving it aside. If it was `latest.json`, the next successful `vsuee sync` establishes a new baseline. An unreadable `previous.json` blocks local diff; the next snapshot save rotates the valid latest into that historical slot.
 
-Sync and watch serialize updates to one local snapshot directory. If an update is already running, manual sync fails without changing the snapshot; continuous watch tries again at its next interval. If a process was force-stopped and left `snapshot-writer.lock`, stop the daemon, verify no sync or watch process is using that snapshot directory, and remove only the empty `snapshot-writer.lock` directory before retrying. Do not remove it merely because it is old.
+Sync and watch serialize updates to one local snapshot directory. If an update is already running, manual sync fails without changing the snapshot; continuous watch tries again at its next interval. A normal stop waits for the in-progress operation to settle without starting another download or save. If a process was force-stopped and left `snapshot-writer.lock`, stop the daemon, verify no sync or watch process is using that snapshot directory, and remove only the empty `snapshot-writer.lock` directory before retrying. Do not remove it merely because it is old.
 
 ### 6. Visual Inspection & Screenshots
 
