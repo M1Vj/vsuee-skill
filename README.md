@@ -252,6 +252,8 @@ Once installed, agents will automatically discover `vsuee` commands when asked q
 | `vsuee daemon start` | Start daemon |
 | `vsuee daemon uninstall` | Unload and delete daemon LaunchAgent plist |
 
+A malformed snapshot is reported instead of silently replaced. Keep a copy of the named file from `~/.config/vsuee/snapshots/` before moving it aside. If it was `latest.json`, the next successful `vsuee sync` establishes a new baseline. An unreadable `previous.json` blocks local diff; the next snapshot save rotates the valid latest into that historical slot.
+
 ### 6. Visual Inspection & Screenshots
 
 *(Requires `playwright`)*
