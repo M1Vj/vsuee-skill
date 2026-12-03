@@ -208,6 +208,7 @@ test("local release smoke verifies the tarball without registry access", () => {
     assert.ok(args.includes("--offline"));
     assert.ok(args.includes("--omit=peer"));
     assert.ok(args.includes("--no-audit"));
+    assert.ok(args.includes("--no-update-notifier"));
     assert.ok(args.includes("--no-fund"));
     assert.ok(args.includes("--ignore-scripts"));
     assert.equal(args.at(-1), packagePath);

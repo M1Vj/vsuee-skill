@@ -38,6 +38,7 @@ export function createLocalInstallArguments(installationDirectory, packagePath) 
         "--offline",
         "--omit=peer",
         "--no-audit",
+        "--no-update-notifier",
         "--no-fund",
         "--ignore-scripts",
         "--no-package-lock",
