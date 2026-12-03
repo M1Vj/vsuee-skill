@@ -222,8 +222,6 @@ async function main() {
   const isJson = args.includes('--json');
   const watchStop = command === 'watch' || command === 'monitor' ? new AbortController() : null;
   const client = new MoodleClient({ signal: watchStop?.signal });
-  // Local clearing does not need to load credentials or create the config directory.
-  if (command !== 'session' || args[1] !== 'clear') await client.init();
 
   const getArg = (flag, alias = null) => {
     for (let i = 0; i < args.length; i++) {
@@ -248,6 +246,14 @@ async function main() {
   };
 
   try {
+    // Local clearing does not need to load credentials or create the config directory.
+    if (command !== 'session' || args[1] !== 'clear') {
+      try {
+        await client.init();
+      } catch (err) {
+        throw new Error('Could not initialize the VSUEE config directory. Check that ~/.config/vsuee is a writable directory.', { cause: err });
+      }
+    }
     switch (command) {
       case 'status': {
         const status = await client.checkStatus();
