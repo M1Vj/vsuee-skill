@@ -505,6 +505,9 @@ test('session clear accepts only the documented JSON flag in any position', asyn
     ['session', '--out', 'clear', '--json'],
     ['--course', 'session', 'clear'],
     ['session', 'unknown', 'clear'],
+    ['session', '--course', 'clear', 'get'],
+    ['--json', 'session', '--course', 'clear', 'get'],
+    ['--course', 'session', '--out', 'clear'],
     ['--json', 'session', 'clear', 'extra'],
   ]) {
     const home = createTestDirectory(t);

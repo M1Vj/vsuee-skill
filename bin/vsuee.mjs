@@ -218,10 +218,12 @@ async function main() {
   }
 
   const command = positionalArgs[0] || 'status';
-  const otherSessionAction = ['get', 'set', 'auto', 'save-credentials'].includes(positionalArgs[1]);
+  const otherSessionAction = ['get', 'set', 'auto', 'save-credentials'].includes(args[1]);
+  const rawSessionIndex = args.indexOf('session');
+  const rawClearAfterSession = rawSessionIndex >= 0 && args.indexOf('clear', rawSessionIndex + 1) >= 0;
   const sessionClearIntent = (command === 'session' &&
-    (args[1] === 'clear' || (args.includes('clear') && !otherSessionAction))) ||
-    (command === 'clear' && args.includes('session'));
+    (args[1] === 'clear' || (rawClearAfterSession && !otherSessionAction))) ||
+    ((positionalArgs.length === 0 || command === 'clear') && rawClearAfterSession);
   // Unlike read-only dispatch, a local deletion must not ignore unknown options or operands.
   const sessionClearArgs = sessionClearIntent ? args.filter(arg => arg !== '--json') : [];
   const clearSession = sessionClearArgs.length === 2 &&
