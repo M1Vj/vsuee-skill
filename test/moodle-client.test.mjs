@@ -515,3 +515,32 @@ test('strict AJAX reads retain nonempty course and timeline normalization', asyn
   assert.deepEqual(await client.getCourses({ strict: true }), await client.getCourses());
   assert.deepEqual(await client.getTimeline(30, { strict: true }), await client.getTimeline(30));
 });
+
+
+test('course-scoped timeline requires structured events and never elects anonymous HTML fallback', async () => {
+  const client = new MoodleClient();
+  let fallbackCalls = 0;
+  client.fetchWithAuth = async () => {
+    fallbackCalls++;
+    return { ok: true, text: async () => '<article class="event" data-event-title="Synthetic anonymous event"></article>' };
+  };
+  const readScoped = () => client.getTimeline(30, { strict: true, requireStructured: true });
+  const invalid = [null, {}, { events: [{ name: 'No identity' }] }];
+  for (const id of [0, -1, 1.5, '11later', '', true]) invalid.push({ events: [{ id }] });
+  for (const course of [{}, { fullname: 'Unknown' }, { id: 0 }, { id: '11later' }, 'unknown']) {
+    invalid.push({ events: [{ id: 21, course }] });
+  }
+  for (const response of invalid) {
+    client.callAjax = async () => response;
+    await assert.rejects(readScoped, /Structured timeline unavailable/);
+  }
+  client.callAjax = async () => { throw new Error('Synthetic AJAX unavailable'); };
+  await assert.rejects(readScoped, /Structured timeline unavailable/);
+  assert.equal(fallbackCalls, 0);
+  assert.equal((await client.getTimeline(30, { strict: true }))[0].name, 'Synthetic anonymous event');
+  client.callAjax = async () => ({ events: [] });
+  assert.deepEqual(await readScoped(), []);
+  client.callAjax = async () => ({ events: [{ id: 1, course: { id: 10 } }, { id: 2 }, { id: '3', course: { id: '20' } }] });
+  assert.deepEqual((await readScoped()).map(event => [event.id, event.courseid]), [[1, 10], [2, null], ['3', '20']]);
+  assert.equal(fallbackCalls, 1);
+});

@@ -49,7 +49,7 @@ Course snapshots and diff baselines live at:
 | :--- | :--- |
 | `vsuee sync` | Sync course catalog, detect new lessons, modified files, deadline changes |
 | `vsuee sync --all` | Deep sync across active, past, and hidden courses |
-| `vsuee sync --course <id>` | Sync and diff a specific course only (safely merges into baseline) |
+| `vsuee sync --course <id>` | Sync and diff one course; do not advance other courses’ timeline baselines. Requires course-aware timeline data. |
 | `vsuee sync --download-new` | Auto-download new, unhidden, or updated lecture/resource files |
 | `vsuee diff` | Inspect differences between last two local sync snapshots |
 | `vsuee diff --live` | Live diff comparing remote portal against local snapshot without overwriting |
