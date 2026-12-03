@@ -1599,7 +1599,7 @@ async function main() {
           try {
             await client.ensureAuthenticated();
             const oldSnapshot = await sm.getLatestSnapshot();
-            const newSnapshot = await sm.buildSnapshot({ client, includeHidden: all, courseId });
+            const newSnapshot = await sm.buildSnapshot({ client, includeHidden: all, courseId, requireCompleteCourses: once });
             const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
 
             if (diffResult.hasChanges) {
