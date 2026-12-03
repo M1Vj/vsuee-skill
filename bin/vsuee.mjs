@@ -1620,6 +1620,7 @@ async function main() {
           const nowStr = new Date().toLocaleTimeString();
           try {
             await sm.withSnapshotWriter(async save => {
+              if (!running) return;
               await client.ensureAuthenticated();
               if (!running) return;
               const oldSnapshot = await sm.getLatestSnapshot();

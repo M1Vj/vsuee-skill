@@ -709,7 +709,7 @@ test('actual snapshot CLI writers respect an existing lock while local diff rema
   }
 });
 
-test('stopping a watcher during collection does not start new snapshot side effects', async () => {
+test('stopping a watcher around lock acquisition or collection does not start new work', async () => {
   const { spawnSync } = await import('node:child_process');
   const { fileURLToPath } = await import('node:url');
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-writer-stop-'));
@@ -722,28 +722,39 @@ test('stopping a watcher during collection does not start new snapshot side effe
     const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url);
     const managerUrl = new URL('../lib/sync-manager.mjs', import.meta.url);
     for (const command of ['watch', 'monitor']) {
-      const argv = JSON.stringify([process.execPath, fileURLToPath(cliUrl), command, '--once', '--download-new', '--notify']);
-      const code = `const { MoodleClient } = await import(${JSON.stringify(clientUrl.href)});
-        const { SyncManager } = await import(${JSON.stringify(managerUrl.href)});
-        globalThis.fetch = async () => { throw Error('Fixture forbids network'); };
-        MoodleClient.prototype.init = async () => {};
-        MoodleClient.prototype.ensureAuthenticated = async () => {};
-        MoodleClient.prototype.checkStatus = async () => ({ authenticated: true });
-        MoodleClient.prototype.getCourses = async () => [];
-        MoodleClient.prototype.getAssignments = async () => [];
-        MoodleClient.prototype.getTimeline = async () => { process.emit('SIGTERM'); return []; };
-        SyncManager.prototype.notifySystem = () => { throw Error('Unexpected notice'); };
-        SyncManager.prototype.autoDownloadNewMaterials = async () => { throw Error('Unexpected download'); };
-        process.argv = ${argv}; await import(${JSON.stringify(cliUrl.href)});`;
-      const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code],
-        { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });
-      assert.equal(result.error, undefined);
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stderr, '');
-      assert.match(result.stdout, /Watcher stopped by user/);
-      assert.doesNotMatch(result.stdout, /Change detected/);
-      assert.deepEqual(await fs.readFile(sm.latestFile), before);
-      await assert.rejects(fs.stat(path.join(snapshotsDir, 'snapshot-writer.lock')), { code: 'ENOENT' });
+      for (const stage of ['lock', 'collection']) {
+        const argv = JSON.stringify([process.execPath, fileURLToPath(cliUrl), command, '--once', '--download-new', '--notify']);
+        const code = `const { MoodleClient } = await import(${JSON.stringify(clientUrl.href)});
+          const { SyncManager } = await import(${JSON.stringify(managerUrl.href)});
+          const { default: fs } = await import('node:fs/promises');
+          const mkdir = fs.mkdir;
+          fs.mkdir = async (dir, options) => {
+            const result = await mkdir(dir, options);
+            if (${JSON.stringify(stage)} === 'lock' && String(dir).endsWith('snapshot-writer.lock')) process.emit('SIGTERM');
+            return result;
+          };
+          globalThis.fetch = async () => { throw Error('Fixture forbids network'); };
+          MoodleClient.prototype.init = async () => {};
+          MoodleClient.prototype.ensureAuthenticated = async () => {
+            if (${JSON.stringify(stage)} === 'lock') throw Error('Unexpected auth');
+          };
+          MoodleClient.prototype.checkStatus = async () => ({ authenticated: true });
+          MoodleClient.prototype.getCourses = async () => [];
+          MoodleClient.prototype.getAssignments = async () => [];
+          MoodleClient.prototype.getTimeline = async () => { process.emit('SIGTERM'); return []; };
+          SyncManager.prototype.notifySystem = () => { throw Error('Unexpected notice'); };
+          SyncManager.prototype.autoDownloadNewMaterials = async () => { throw Error('Unexpected download'); };
+          process.argv = ${argv}; await import(${JSON.stringify(cliUrl.href)});`;
+        const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code],
+          { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stderr, '');
+        assert.match(result.stdout, /Watcher stopped by user/);
+        assert.doesNotMatch(result.stdout, /Change detected/);
+        assert.deepEqual(await fs.readFile(sm.latestFile), before);
+        await assert.rejects(fs.stat(path.join(snapshotsDir, 'snapshot-writer.lock')), { code: 'ENOENT' });
+      }
     }
   } finally {
     await fs.rm(home, { recursive: true, force: true });
