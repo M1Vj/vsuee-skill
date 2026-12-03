@@ -34,6 +34,11 @@ export function createLocalInstallArguments(installationDirectory, packagePath) 
         "--global=false",
         "--workspaces=false",
         "--include-workspace-root=false",
+        // Smoke-test the local artifact, not registry or optional browser availability.
+        "--offline",
+        "--omit=peer",
+        "--no-audit",
+        "--no-fund",
         "--ignore-scripts",
         "--no-package-lock",
         "--no-save",
