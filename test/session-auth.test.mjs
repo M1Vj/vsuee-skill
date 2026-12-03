@@ -444,6 +444,42 @@ test('session clear reports local removal failure and is idempotent when the fil
 });
 
 
+test('CLI config initialization failures use the selected error format without exposing paths', async (t) => {
+  const home = createTestDirectory(t);
+  const configParent = path.join(home, '.config');
+  const blockedConfigDir = path.join(configParent, 'vsuee');
+  await fs.mkdir(configParent);
+  await fs.writeFile(blockedConfigDir, 'preserve this file');
+  const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+  const env = { HOME: home, USERPROFILE: home, TZ: 'UTC' };
+  if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+  const message = 'Could not initialize the VSUEE config directory. Check that ~/.config/vsuee is a writable directory.';
+
+  for (const args of [['status', '--json'], ['status']]) {
+    const script = `
+      globalThis.fetch = () => {
+        process.stderr.write('Unexpected external fetch');
+        throw new Error('Unexpected external fetch');
+      };
+      process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(cli))}, ...${JSON.stringify(args)}];
+      await import(${JSON.stringify(cli.href)});
+    `;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env, encoding: 'utf8', timeout: 10_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    if (args.includes('--json')) {
+      assert.deepEqual(JSON.parse(result.stderr), { error: true, message });
+    } else {
+      assert.equal(result.stderr.trim(), `[VSUEE Error] ${message}`);
+    }
+    assert.ok(!result.stderr.includes(home), 'must not expose the actual home path');
+    assert.equal(await fs.readFile(blockedConfigDir, 'utf8'), 'preserve this file');
+  }
+});
+
 test('status text redacts the sesskey, including zero-argument status, and JSON preserves it', async (t) => {
   const home = createTestDirectory(t);
   const configDir = path.join(home, '.config', 'vsuee');
