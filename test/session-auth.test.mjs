@@ -501,10 +501,18 @@ test('session clear accepts only the documented JSON flag in any position', asyn
     ['session', 'clear', '--json=false'],
     ['session', '--', 'clear'],
     ['--course', 'unused', 'session', 'clear'],
+    ['session', '--course', 'clear'],
+    ['session', '--out', 'clear', '--json'],
+    ['--course', 'session', 'clear'],
+    ['session', 'unknown', 'clear'],
     ['--json', 'session', 'clear', 'extra'],
   ]) {
     const home = createTestDirectory(t);
     const file = path.join(home, '.config', 'vsuee', 'session.json');
+    const empty = run(home, args);
+    assert.equal(empty.status, 1);
+    assert.equal(empty.stdout, '');
+    await assert.rejects(fs.stat(path.join(home, '.config')), { code: 'ENOENT' });
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, sentinel);
     const denied = run(home, args);
