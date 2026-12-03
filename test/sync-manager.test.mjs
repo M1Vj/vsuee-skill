@@ -631,6 +631,145 @@ async function withCollectionManager(run) {
   }
 }
 
+test('snapshot writer rejects overlap without taking over a reserved directory', async () => {
+  await withCollectionManager(async sm => {
+    const initial = collectionBaseline();
+    await sm.saveSnapshot(initial);
+    const lock = path.join(sm.snapshotsDir, 'snapshot-writer.lock');
+    let release;
+    const wait = new Promise(resolve => { release = resolve; });
+    let notify;
+    const ready = new Promise(resolve => { notify = resolve; });
+    const update = { ...initial, timestamp: '2026-09-02T00:00:00Z' };
+    const first = sm.withSnapshotWriter(async save => {
+      notify();
+      await wait;
+      await save(update);
+    });
+    try {
+      await Promise.race([ready, first]);
+      await assert.rejects(sm.withSnapshotWriter(() => assert.fail('Second writer started')), /Another snapshot update/);
+      await assert.rejects(sm.saveSnapshot(initial), /Another snapshot update/);
+      assert.equal((await sm.getLatestSnapshot()).timestamp, initial.timestamp);
+      assert.equal((await fs.stat(lock)).isDirectory(), true);
+    } finally {
+      release();
+      await first;
+    }
+    assert.equal((await sm.getLatestSnapshot()).timestamp, update.timestamp);
+    await assert.rejects(fs.stat(lock), { code: 'ENOENT' });
+
+    await fs.mkdir(lock);
+    await assert.rejects(sm.saveSnapshot(initial), /Another snapshot update/);
+    assert.equal((await fs.stat(lock)).isDirectory(), true);
+    await fs.rmdir(lock);
+    await sm.saveSnapshot(initial);
+    assert.equal((await sm.getLatestSnapshot()).timestamp, initial.timestamp);
+  });
+});
+
+test('actual snapshot CLI writers respect an existing lock while local diff remains readable', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-writer-cli-'));
+  try {
+    const snapshotsDir = path.join(home, '.config', 'vsuee', 'snapshots');
+    const sm = new SyncManager({ snapshotsDir });
+    await sm.saveSnapshot(collectionBaseline());
+    const before = await fs.readFile(sm.latestFile);
+    const lock = path.join(snapshotsDir, 'snapshot-writer.lock');
+    await fs.mkdir(lock);
+    const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url);
+    const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url);
+    const run = args => {
+      const argv = JSON.stringify([process.execPath, fileURLToPath(cliUrl), ...args]);
+      const code = `const { MoodleClient } = await import(${JSON.stringify(clientUrl.href)});
+        globalThis.fetch = async () => { throw Error('Fixture forbids network'); };
+        MoodleClient.prototype.init = async () => {};
+        MoodleClient.prototype.ensureAuthenticated = async () => { throw Error('AUTH reached'); };
+        MoodleClient.prototype.checkStatus = async () => { throw Error('STATUS reached'); };
+        process.argv = ${argv}; await import(${JSON.stringify(cliUrl.href)});`;
+      return spawnSync(process.execPath, ['--input-type=module', '--eval', code],
+        { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });
+    };
+    for (const args of [['sync', '--json'], ['watch', '--once', '--no-notify'], ['monitor', '--once', '--no-notify']]) {
+      const result = run(args);
+      assert.equal(result.error, undefined);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /Another snapshot update/);
+      assert.doesNotMatch(result.stdout + result.stderr, /AUTH reached|STATUS reached|Retrying/);
+      assert.deepEqual(await fs.readFile(sm.latestFile), before);
+      assert.equal((await fs.stat(lock)).isDirectory(), true);
+    }
+    const preview = run(['diff', '--json']);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.deepEqual(await fs.readFile(sm.latestFile), before);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+test('stopping a watcher around lock acquisition or collection does not start new work', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-writer-stop-'));
+  try {
+    const snapshotsDir = path.join(home, '.config', 'vsuee', 'snapshots');
+    const sm = new SyncManager({ snapshotsDir });
+    await sm.saveSnapshot(collectionBaseline());
+    const before = await fs.readFile(sm.latestFile);
+    const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url);
+    const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url);
+    const managerUrl = new URL('../lib/sync-manager.mjs', import.meta.url);
+    for (const command of ['watch', 'monitor']) {
+      for (const stage of ['lock', 'collection']) {
+        const argv = JSON.stringify([process.execPath, fileURLToPath(cliUrl), command, '--once', '--download-new', '--notify']);
+        const code = `const { MoodleClient } = await import(${JSON.stringify(clientUrl.href)});
+          const { SyncManager } = await import(${JSON.stringify(managerUrl.href)});
+          const { default: fs } = await import('node:fs/promises');
+          const mkdir = fs.mkdir;
+          fs.mkdir = async (dir, options) => {
+            const result = await mkdir(dir, options);
+            if (${JSON.stringify(stage)} === 'lock' && String(dir).endsWith('snapshot-writer.lock')) process.emit('SIGTERM');
+            return result;
+          };
+          globalThis.fetch = async () => { throw Error('Fixture forbids network'); };
+          MoodleClient.prototype.init = async () => {};
+          MoodleClient.prototype.ensureAuthenticated = async () => {
+            if (${JSON.stringify(stage)} === 'lock') throw Error('Unexpected auth');
+          };
+          MoodleClient.prototype.checkStatus = async () => ({ authenticated: true });
+          MoodleClient.prototype.getCourses = async () => [];
+          MoodleClient.prototype.getAssignments = async () => [];
+          MoodleClient.prototype.getTimeline = async () => { process.emit('SIGTERM'); return []; };
+          SyncManager.prototype.notifySystem = () => { throw Error('Unexpected notice'); };
+          SyncManager.prototype.autoDownloadNewMaterials = async () => { throw Error('Unexpected download'); };
+          process.argv = ${argv}; await import(${JSON.stringify(cliUrl.href)});`;
+        const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code],
+          { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(result.stderr, '');
+        assert.match(result.stdout, /Watcher stopped by user/);
+        assert.doesNotMatch(result.stdout, /Change detected/);
+        assert.deepEqual(await fs.readFile(sm.latestFile), before);
+        await assert.rejects(fs.stat(path.join(snapshotsDir, 'snapshot-writer.lock')), { code: 'ENOENT' });
+      }
+    }
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+test('a failed snapshot operation releases its writer reservation', async () => {
+  await withCollectionManager(async sm => {
+    await assert.rejects(sm.withSnapshotWriter(async () => { throw new Error('Synthetic operation failed'); }),
+      /Synthetic operation failed/);
+    await sm.saveSnapshot(collectionBaseline());
+    assert.deepEqual(await sm.getLatestSnapshot(), collectionBaseline());
+  });
+});
+
 test('a corrupt latest snapshot is not a fresh start and cannot be silently replaced', async () => {
   await withCollectionManager(async sm => {
     assert.equal(await sm.getLatestSnapshot(), null);

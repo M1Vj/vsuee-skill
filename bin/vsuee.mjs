@@ -1478,60 +1478,74 @@ async function main() {
 
       case 'sync': {
         const sm = new SyncManager();
-        const all = args.includes('--all') || args.includes('-a');
-        const courseId = getArg('--course') || getPositionalArg(1);
-        const downloadNew = args.includes('--download-new');
-        const dest = getArg('--dest') || undefined;
-        const force = args.includes('--force');
-        const quiet = args.includes('--quiet') || args.includes('-q');
+        let stopped = false;
+        const stop = () => { stopped = true; };
+        process.on('SIGINT', stop);
+        process.on('SIGTERM', stop);
+        try {
+          await sm.withSnapshotWriter(async save => {
+            if (stopped) throw new Error('Snapshot update interrupted before saving.');
+            const all = args.includes('--all') || args.includes('-a');
+            const courseId = getArg('--course') || getPositionalArg(1);
+            const downloadNew = args.includes('--download-new');
+            const dest = getArg('--dest') || undefined;
+            const force = args.includes('--force');
+            const quiet = args.includes('--quiet') || args.includes('-q');
 
-        if (!quiet && !isJson) {
-          console.log(`Synchronizing VSUEE course data (${all ? 'all including hidden' : 'active ongoing courses'})...`);
-        }
-
-        const oldSnapshot = await sm.getLatestSnapshot();
-        const newSnapshot = await sm.buildSnapshot({
-          client,
-          classification: 'all',
-          includeHidden: all,
-          courseId,
-          onProgress: (p) => {
-            if (!quiet && !isJson && p.phase === 'course_contents') {
-              process.stdout.write(`\r[Syncing] Course ${p.current}/${p.total}: ${(p.course || '').slice(0, 35).padEnd(35)}`);
+            if (!quiet && !isJson) {
+              console.log(`Synchronizing VSUEE course data (${all ? 'all including hidden' : 'active ongoing courses'})...`);
             }
-          },
-        });
 
-        if (!quiet && !isJson) {
-          process.stdout.write('\r'.padEnd(60) + '\r');
-        }
+            const oldSnapshot = await sm.getLatestSnapshot();
+            const newSnapshot = await sm.buildSnapshot({
+              client,
+              classification: 'all',
+              includeHidden: all,
+              courseId,
+              onProgress: (p) => {
+                if (!quiet && !isJson && p.phase === 'course_contents') {
+                  process.stdout.write(`\r[Syncing] Course ${p.current}/${p.total}: ${(p.course || '').slice(0, 35).padEnd(35)}`);
+                }
+              },
+            });
 
-        const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
+            if (!quiet && !isJson) {
+              process.stdout.write('\r'.padEnd(60) + '\r');
+            }
 
-        // Save new snapshot if changes or initial or force
-        if (diffResult.hasChanges || diffResult.isInitial || force) {
-          await sm.saveSnapshot(newSnapshot);
-        }
+            if (stopped) throw new Error('Snapshot update interrupted before saving.');
 
-        // Auto-download new materials if requested
-        let downloadSummary = null;
-        if (downloadNew && diffResult.hasChanges) {
-          downloadSummary = await sm.autoDownloadNewMaterials(client, diffResult, dest);
-        }
+            const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
 
-        if (isJson) {
-          console.log(JSON.stringify({ ...diffResult, autoDownload: downloadSummary }, null, 2));
-        } else {
-          console.log(sm.formatDiffReport(diffResult, { context: 'sync' }));
-          if (downloadSummary && downloadSummary.downloaded > 0) {
-            console.log(`📥 Auto-downloaded ${downloadSummary.downloaded} new file(s) to ${dest || '~/Downloads/VSUEE'}:`);
-            for (const f of downloadSummary.files) {
-              if (!f.error && !f.skipped) {
-                console.log(`   - ${f.module} (${f.course})`);
+            // Save new snapshot if changes or initial or force
+            if (diffResult.hasChanges || diffResult.isInitial || force) {
+              await save(newSnapshot);
+            }
+
+            // Auto-download new materials if requested
+            let downloadSummary = null;
+            if (!stopped && downloadNew && diffResult.hasChanges) {
+              downloadSummary = await sm.autoDownloadNewMaterials(client, diffResult, dest);
+            }
+
+            if (isJson) {
+              console.log(JSON.stringify({ ...diffResult, autoDownload: downloadSummary }, null, 2));
+            } else {
+              console.log(sm.formatDiffReport(diffResult, { context: 'sync' }));
+              if (downloadSummary && downloadSummary.downloaded > 0) {
+                console.log(`📥 Auto-downloaded ${downloadSummary.downloaded} new file(s) to ${dest || '~/Downloads/VSUEE'}:`);
+                for (const f of downloadSummary.files) {
+                  if (!f.error && !f.skipped) {
+                    console.log(`   - ${f.module} (${f.course})`);
+                  }
+                }
+                console.log('');
               }
             }
-            console.log('');
-          }
+          });
+        } finally {
+          process.off('SIGINT', stop);
+          process.off('SIGTERM', stop);
         }
         break;
       }
@@ -1596,54 +1610,75 @@ async function main() {
         console.log('======================================================\n');
 
         let running = true;
-        process.on('SIGINT', () => {
-          console.log('\n\nVSUEE Watcher stopped by user. Exiting.\n');
-          process.exit(0);
-        });
+        let wakePoll;
+        const stop = () => {
+          running = false;
+          wakePoll?.();
+        };
 
         const runCheck = async () => {
           const nowStr = new Date().toLocaleTimeString();
           try {
-            await client.ensureAuthenticated();
-            const oldSnapshot = await sm.getLatestSnapshot();
-            const newSnapshot = await sm.buildSnapshot({ client, includeHidden: all, courseId, requireCompleteCourses: once });
-            const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
+            await sm.withSnapshotWriter(async save => {
+              if (!running) return;
+              await client.ensureAuthenticated();
+              if (!running) return;
+              const oldSnapshot = await sm.getLatestSnapshot();
+              if (!running) return;
+              const newSnapshot = await sm.buildSnapshot({ client, includeHidden: all, courseId, requireCompleteCourses: once });
+              if (!running) return;
+              const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
 
-            if (diffResult.hasChanges) {
-              console.log(`\n[ALERT ${nowStr}] Change detected in course contents!`);
-              console.log(sm.formatDiffReport(diffResult, { context: 'watch' }));
+              if (diffResult.hasChanges) {
+                console.log(`\n[ALERT ${nowStr}] Change detected in course contents!`);
+                console.log(sm.formatDiffReport(diffResult, { context: 'watch' }));
 
-              if (notify) {
-                sm.notifySystem('VSUEE Course Update', `${diffResult.totalChangeCount} new update(s) detected in your courses!`);
-              }
-
-              if (downloadNew) {
-                const dl = await sm.autoDownloadNewMaterials(client, diffResult, dest);
-                if (dl.downloaded > 0) {
-                  console.log(`📥 Auto-downloaded ${dl.downloaded} new file(s).\n`);
+                if (notify) {
+                  sm.notifySystem('VSUEE Course Update', `${diffResult.totalChangeCount} new update(s) detected in your courses!`);
                 }
-              }
 
-              await sm.saveSnapshot(newSnapshot);
-            } else if (diffResult.isInitial) {
-              await sm.saveSnapshot(newSnapshot);
-              console.log(`[${nowStr}] Initial baseline snapshot saved (${newSnapshot.courseCount} courses, ${newSnapshot.totalModules} modules).`);
-            } else {
-              console.log(`[${nowStr}] Checked ${newSnapshot.courseCount} courses (${newSnapshot.totalModules} modules). No new updates.${once ? '' : ` Next check in ${intervalMins}m.`}`);
-            }
+                if (downloadNew) {
+                  const dl = await sm.autoDownloadNewMaterials(client, diffResult, dest);
+                  if (!running) return;
+                  if (dl.downloaded > 0) {
+                    console.log(`📥 Auto-downloaded ${dl.downloaded} new file(s).\n`);
+                  }
+                }
+
+                await save(newSnapshot);
+              } else if (diffResult.isInitial) {
+                await save(newSnapshot);
+                console.log(`[${nowStr}] Initial baseline snapshot saved (${newSnapshot.courseCount} courses, ${newSnapshot.totalModules} modules).`);
+              } else {
+                console.log(`[${nowStr}] Checked ${newSnapshot.courseCount} courses (${newSnapshot.totalModules} modules). No new updates.${once ? '' : ` Next check in ${intervalMins}m.`}`);
+              }
+            });
           } catch (err) {
             if (once) throw err;
-            console.error(`[${nowStr}] Check warning (${err.message}). Retrying in ${intervalMins}m...`);
+            console.error(`[${nowStr}] Check warning (${err.message}).${running ? ` Retrying in ${intervalMins}m...` : ''}`);
           }
         };
 
-        await runCheck();
-        if (once) break;
-
-        while (running) {
-          await new Promise(r => setTimeout(r, intervalMs));
+        process.on('SIGINT', stop);
+        process.on('SIGTERM', stop);
+        try {
           await runCheck();
+          while (!once && running) {
+            await new Promise(resolve => {
+              const timer = setTimeout(resolve, intervalMs);
+              wakePoll = () => {
+                clearTimeout(timer);
+                resolve();
+              };
+            });
+            wakePoll = undefined;
+            if (running) await runCheck();
+          }
+        } finally {
+          process.off('SIGINT', stop);
+          process.off('SIGTERM', stop);
         }
+        if (!running) console.log('VSUEE Watcher stopped by user. Exiting.');
         break;
       }
 
