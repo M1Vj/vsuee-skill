@@ -635,18 +635,34 @@ test('a corrupt latest snapshot is not a fresh start and cannot be silently repl
   await withCollectionManager(async sm => {
     assert.equal(await sm.getLatestSnapshot(), null);
     assert.equal(await sm.getPreviousSnapshot(), null);
-    for (const raw of ['{"sensitive-fixture-marker":', '', 'null', '[]', '42']) {
+    const invalidUtf8 = Buffer.concat([Buffer.from('{"name":"sensitive-fixture-marker'),
+      Buffer.from([0xff]), Buffer.from('"}')]);
+    for (const raw of ['{"sensitive-fixture-marker":', '', 'null', '[]', '42', invalidUtf8]) {
       await fs.writeFile(sm.latestFile, raw);
       const sanitized = err => /Invalid snapshot.*latest\.json/.test(err.message) &&
         !err.message.includes('sensitive-fixture-marker') && !err.message.includes(sm.snapshotsDir);
       await assert.rejects(sm.getLatestSnapshot(), sanitized);
       await assert.rejects(sm.saveSnapshot(collectionBaseline()), sanitized);
-      assert.equal(await fs.readFile(sm.latestFile, 'utf8'), raw);
+      assert.deepEqual(await fs.readFile(sm.latestFile), Buffer.from(raw));
       assert.deepEqual(await fs.readdir(sm.snapshotsDir), ['latest.json']);
     }
     await fs.unlink(sm.latestFile);
     await sm.saveSnapshot(collectionBaseline());
     assert.deepEqual(await sm.getLatestSnapshot(), collectionBaseline());
+  });
+});
+
+test('dangling snapshot links are unreadable rather than missing on POSIX', { skip: process.platform === 'win32' }, async () => {
+  await withCollectionManager(async sm => {
+    const target = path.join(sm.snapshotsDir, 'not-a-snapshot');
+    for (const [file, load] of [[sm.latestFile, () => sm.getLatestSnapshot()], [sm.previousFile, () => sm.getPreviousSnapshot()]]) {
+      await fs.symlink(target, file);
+      const sanitized = err => /Unable to read snapshot/.test(err.message) &&
+        err.message.includes(path.basename(file)) && !err.message.includes(target);
+      await assert.rejects(load(), sanitized);
+      if (file === sm.latestFile) await assert.rejects(sm.saveSnapshot(collectionBaseline()), sanitized);
+      assert.equal(await fs.readlink(file), target);
+    }
   });
 });
 
