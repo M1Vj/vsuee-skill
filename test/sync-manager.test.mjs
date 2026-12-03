@@ -631,6 +631,36 @@ async function withCollectionManager(run) {
   }
 }
 
+test('a corrupt latest snapshot is not a fresh start and cannot be silently replaced', async () => {
+  await withCollectionManager(async sm => {
+    assert.equal(await sm.getLatestSnapshot(), null);
+    assert.equal(await sm.getPreviousSnapshot(), null);
+    for (const raw of ['{"sensitive-fixture-marker":', '', 'null', '[]', '42']) {
+      await fs.writeFile(sm.latestFile, raw);
+      const sanitized = err => /Invalid snapshot.*latest\.json/.test(err.message) &&
+        !err.message.includes('sensitive-fixture-marker') && !err.message.includes(sm.snapshotsDir);
+      await assert.rejects(sm.getLatestSnapshot(), sanitized);
+      await assert.rejects(sm.saveSnapshot(collectionBaseline()), sanitized);
+      assert.equal(await fs.readFile(sm.latestFile, 'utf8'), raw);
+      assert.deepEqual(await fs.readdir(sm.snapshotsDir), ['latest.json']);
+    }
+    await fs.unlink(sm.latestFile);
+    await sm.saveSnapshot(collectionBaseline());
+    assert.deepEqual(await sm.getLatestSnapshot(), collectionBaseline());
+  });
+});
+
+test('a malformed historical snapshot cannot masquerade as missing when reading it', async () => {
+  await withCollectionManager(async sm => {
+    await fs.writeFile(sm.previousFile, 'bad');
+    await assert.rejects(sm.getPreviousSnapshot(), /Invalid snapshot.*previous\.json/);
+    assert.equal(await fs.readFile(sm.previousFile, 'utf8'), 'bad');
+    await fs.unlink(sm.previousFile);
+    await fs.mkdir(sm.previousFile);
+    await assert.rejects(sm.getPreviousSnapshot(), /Unable to read snapshot.*previous\.json/);
+  });
+});
+
 test('failed snapshot publication leaves the authoritative latest snapshot unchanged', async () => {
   await withCollectionManager(async sm => {
     const base = collectionBaseline();

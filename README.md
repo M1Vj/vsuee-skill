@@ -246,6 +246,8 @@ Once installed, agents will automatically discover `vsuee` commands when asked q
 | `vsuee watch --interval <mins>` | Configure watch interval (1 to 35,791 minutes) |
 | `vsuee watch --download-new` | Auto-download new slides as soon as uploaded |
 | `vsuee daemon install` | Register background macOS LaunchAgent (`edu.vsu.vsuee-watcher`) |
+
+A malformed snapshot is reported instead of silently replaced. Keep a copy of the named file from `~/.config/vsuee/snapshots/` before moving it aside. If it was `latest.json`, the next successful `vsuee sync` establishes a new baseline.
 | `vsuee daemon status` | Check daemon running status, PID, and log file sizes |
 | `vsuee daemon logs` | View recent stdout and stderr daemon logs |
 | `vsuee daemon stop` | Stop daemon |
