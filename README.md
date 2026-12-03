@@ -176,7 +176,7 @@ Once installed, agents will automatically discover `vsuee` commands when asked q
 | `vsuee credentials status` | Inspect saved credential state |
 | `vsuee credentials clear` | Remove stored credentials |
 | `vsuee touch`, `vsuee keepalive` | Refresh the 6-hour sliding session window |
-| `vsuee session clear` | Log out and wipe cached session cookies and credentials |
+| `vsuee session clear` | Remove the locally saved session and credentials; does not sign out on the server |
 
 ### 2. Courses & Syllabus Inspection
 

@@ -381,6 +381,69 @@ test('MoodleClient fetchWithAuth updates sessionCookie on Set-Cookie header', as
   }
 });
 
+test('session clear reports local removal failure and is idempotent when the file is absent', async (t) => {
+  const home = createTestDirectory(t);
+  const configDir = path.join(home, '.config', 'vsuee');
+  const sessionFile = path.join(configDir, 'session.json');
+  const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+  const script = `
+    globalThis.fetch = () => {
+      process.stderr.write('Unexpected external fetch');
+      throw new Error('Unexpected external fetch');
+    };
+    process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(cli))}, 'session', 'clear'];
+    await import(${JSON.stringify(cli.href)});
+  `;
+  const env = { HOME: home, USERPROFILE: home, TZ: 'UTC' };
+  if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+  function clear() {
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env, encoding: 'utf8', timeout: 10_000,
+    });
+    assert.ifError(result.error);
+    return result;
+  }
+  const absent = clear();
+  assert.equal(absent.status, 0, absent.stderr);
+  assert.equal(absent.stderr, '');
+  await assert.rejects(fs.stat(configDir), { code: 'ENOENT' });
+
+  // An invalid ancestor must not expose a stack trace or the private home path.
+  const configAncestor = path.join(home, '.config');
+  await fs.writeFile(configAncestor, 'fixture');
+  const blocked = clear();
+  assert.ok([0, 1].includes(blocked.status));
+  assert.equal(blocked.stderr.includes(home), false);
+  if (blocked.status === 1) {
+    assert.equal(blocked.stdout, '');
+    assert.equal(blocked.stderr.trim(), '[VSUEE Error] Could not remove the saved VSUEE session file.');
+  } else {
+    assert.equal(blocked.stderr, '');
+    assert.match(blocked.stdout, /Cleared saved VSUEE session/);
+  }
+  assert.equal(await fs.readFile(configAncestor, 'utf8'), 'fixture');
+  await fs.unlink(configAncestor);
+
+  // Unlink must not remove a directory in place of the expected session file.
+  await fs.mkdir(sessionFile, { recursive: true });
+  const failed = clear();
+  assert.equal(failed.status, 1);
+  assert.equal(failed.stdout, '');
+  assert.equal(failed.stderr.trim(), '[VSUEE Error] Could not remove the saved VSUEE session file.');
+  assert.ok((await fs.stat(sessionFile)).isDirectory());
+
+  await fs.rmdir(sessionFile);
+  await fs.writeFile(sessionFile, JSON.stringify({ sessionCookie: 'synthetic-only' }), { mode: 0o600 });
+  for (let i = 0; i < 2; i++) {
+    const result = clear();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    assert.match(result.stdout, /Cleared saved VSUEE session/);
+    await assert.rejects(fs.stat(sessionFile), { code: 'ENOENT' });
+  }
+});
+
+
 test('status text redacts the sesskey, including zero-argument status, and JSON preserves it', async (t) => {
   const home = createTestDirectory(t);
   const configDir = path.join(home, '.config', 'vsuee');

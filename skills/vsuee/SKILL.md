@@ -125,7 +125,7 @@ Course snapshots and diff baselines live at:
 | `vsuee credentials status` | Inspect saved credential status and auto-relogin toggle |
 | `vsuee credentials clear` | Delete stored encrypted credentials |
 | `vsuee touch`, `vsuee keepalive` | Ping dashboard to refresh the 6-hour sliding session window |
-| `vsuee session clear` | Log out and remove cached session cookie and credentials |
+| `vsuee session clear` | Remove the locally saved session and credentials; does not sign out on the server |
 
 ---
 
