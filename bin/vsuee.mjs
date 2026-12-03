@@ -220,7 +220,8 @@ async function main() {
   const command = positionalArgs[0] || 'status';
 
   const isJson = args.includes('--json');
-  const client = new MoodleClient();
+  const watchStop = command === 'watch' || command === 'monitor' ? new AbortController() : null;
+  const client = new MoodleClient({ signal: watchStop?.signal });
   // Local clearing does not need to load credentials or create the config directory.
   if (command !== 'session' || args[1] !== 'clear') await client.init();
 
@@ -1613,19 +1614,25 @@ async function main() {
         let wakePoll;
         const stop = () => {
           running = false;
+          watchStop.abort();
           wakePoll?.();
         };
 
         const runCheck = async () => {
           const nowStr = new Date().toLocaleTimeString();
+          let waitingForNetwork = false;
           try {
             await sm.withSnapshotWriter(async save => {
               if (!running) return;
+              waitingForNetwork = true;
               await client.ensureAuthenticated();
+              waitingForNetwork = false;
               if (!running) return;
               const oldSnapshot = await sm.getLatestSnapshot();
               if (!running) return;
-              const newSnapshot = await sm.buildSnapshot({ client, includeHidden: all, courseId, requireCompleteCourses: once });
+              waitingForNetwork = true;
+              const newSnapshot = await sm.buildSnapshot({ client, includeHidden: all, courseId, baseSnapshot: oldSnapshot, requireCompleteCourses: once });
+              waitingForNetwork = false;
               if (!running) return;
               const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
 
@@ -1638,7 +1645,9 @@ async function main() {
                 }
 
                 if (downloadNew) {
+                  waitingForNetwork = true;
                   const dl = await sm.autoDownloadNewMaterials(client, diffResult, dest);
+                  waitingForNetwork = false;
                   if (!running) return;
                   if (dl.downloaded > 0) {
                     console.log(`📥 Auto-downloaded ${dl.downloaded} new file(s).\n`);
@@ -1654,6 +1663,7 @@ async function main() {
               }
             });
           } catch (err) {
+            if (!running && waitingForNetwork) return;
             if (once) throw err;
             console.error(`[${nowStr}] Check warning (${err.message}).${running ? ` Retrying in ${intervalMins}m...` : ''}`);
           }
