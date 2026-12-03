@@ -718,7 +718,7 @@ async function main() {
         const includeAssignments = !args.includes('--no-assignments');
 
         if (exportPath) {
-          console.log(`Exporting calendar schedule to ${exportPath}...`);
+          if (!isJson) console.log(`Exporting calendar schedule to ${exportPath}...`);
           const res = await client.exportCalendarIcs(exportPath, {
             period,
             events,

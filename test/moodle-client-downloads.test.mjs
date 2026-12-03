@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   MoodleClient,
   getExtensionFromMimeType,
@@ -561,6 +563,58 @@ test('MoodleClient exportCalendarIcs creates valid .ics file with events', async
   } finally {
     try { await fs.unlink(tmpFile); } catch {}
   }
+});
+
+test('calendar CLI export writes one JSON document and retains human progress', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-cli-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const repository = fileURLToPath(new URL('..', import.meta.url));
+  const setup = `
+    import { MoodleClient } from './lib/moodle-client.mjs';
+    globalThis.fetch = () => {
+      process.stderr.write('Unexpected external fetch');
+      throw new Error('Unexpected external fetch');
+    };
+    MoodleClient.prototype.getTimeline = async () => [{
+      id: 7, name: 'Calendar fixture', timestart: '2026-06-01T03:00:00Z',
+    }];
+    process.argv = [process.execPath, 'bin/vsuee.mjs', 'calendar',
+      '--no-assignments', '--export', ...process.argv.slice(1)];
+    await import('./bin/vsuee.mjs');
+  `;
+  const env = { HOME: dir, USERPROFILE: dir, TZ: 'UTC' };
+  if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+  function runCalendar(filename, flags) {
+    const output = spawnSync(process.execPath, ['--input-type=module', '--eval', setup,
+      '--', filename, ...flags], { cwd: repository, encoding: 'utf8', env, timeout: 10000 });
+    assert.ifError(output.error);
+    return output;
+  }
+  function exportCalendar(filename, flags) {
+    const output = runCalendar(filename, flags);
+    assert.equal(output.status, 0, output.stderr);
+    assert.equal(output.stderr, '');
+    return output.stdout;
+  }
+
+  const filename = path.join(dir, 'machine calendar.ics');
+  const stdout = exportCalendar(filename, ['--json']);
+  const file = await fs.readFile(filename);
+  assert.match(file.toString('utf8'), /SUMMARY:Calendar fixture/);
+  assert.deepEqual(JSON.parse(stdout), {
+    savedPath: filename, eventCount: 1, bytes: file.length, fetchedFromMoodle: false,
+  });
+
+  const humanFile = path.join(dir, 'human calendar.ics');
+  assert.match(exportCalendar(humanFile, []), /Exporting calendar schedule/);
+  assert.match(await fs.readFile(humanFile, 'utf8'), /SUMMARY:Calendar fixture/);
+
+  const failure = runCalendar(dir, ['--json']);
+  assert.equal(failure.status, 1);
+  assert.equal(failure.stdout, '');
+  const error = JSON.parse(failure.stderr);
+  assert.equal(error.error, true);
+  assert.ok(error.message);
 });
 
 test('exportCalendarIcs does not turn unreadable assignment dates into current deadlines', async () => {
