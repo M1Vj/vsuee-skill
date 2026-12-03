@@ -933,6 +933,62 @@ for (const command of ['sync', 'watch', 'monitor']) {
     });
   }
 }
+test('watch aliases reject unsafe intervals without authenticating or scheduling', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-interval-'));
+  try {
+    const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url).href;
+    const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url);
+    const setup = `const { MoodleClient } = await import(${JSON.stringify(clientUrl)});
+      globalThis.fetch = async () => { throw new Error('Network forbidden'); };
+      MoodleClient.prototype.init = async function() {};
+      MoodleClient.prototype.ensureAuthenticated = async function() {
+        process.stdout.write('AUTH\\n');
+        throw new Error('Fixture stops before network');
+      };
+      globalThis.setTimeout = (_callback, delay) => {
+        process.stdout.write('TIMER ' + delay + '\\n');
+        process.exit(0);
+      };`;
+    const run = (alias, args) => {
+      const argv = JSON.stringify([process.execPath, fileURLToPath(cliUrl), alias, '--no-notify', ...args]);
+      return spawnSync(process.execPath, ['--input-type=module', '--eval',
+        `${setup} process.argv = ${argv}; await import(${JSON.stringify(cliUrl.href)});`],
+      { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });
+    };
+    for (const alias of ['watch', 'monitor']) {
+      for (const args of [['--interval'], ['--interval='], ['--interval=1minute'],
+        ['--interval=NaN'], ['--interval=Infinity'], ['--interval=0.99'], ['--interval=-1'],
+        ['--interval=35792'], ['--interval=1e9']]) {
+        const result = run(alias, args);
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 1, `${alias} ${args}`);
+        assert.match(result.stderr, /--interval must be a number from 1 to 35791 minutes/);
+        assert.doesNotMatch(result.stdout, /AUTH|TIMER/);
+      }
+      for (const args of [['--interval', '--interval=1'], ['--interval=1', '--interval=0'],
+        ['--interval=1', '--interval=2']]) {
+        const result = run(alias, args);
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /Specify --interval at most once/);
+        assert.doesNotMatch(result.stdout, /AUTH|TIMER/);
+      }
+      for (const [args, expected] of [[[], 900000], [['--interval', '1'], 60000],
+        [['--interval=1.5'], 90000], [['--interval=35791'], 2147460000]]) {
+        const result = run(alias, args);
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /^AUTH$/m);
+        assert.equal(result.stdout.match(/^TIMER (\d+)$/m)?.[1], String(expected));
+      }
+    }
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
 const manager = new SyncManager();
 const event = {
   id: 101, name: 'Quiz window', coursename: 'Synthetic course', courseid: 42,
