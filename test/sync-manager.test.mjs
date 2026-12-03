@@ -319,8 +319,10 @@ test('SyncManager diff: detects section summary, renamed, hidden items, and grad
   assert.match(report, /UPDATED LESSONS \/ FILES \/ DESCRIPTIONS/);
 });
 
-test('SyncManager buildSnapshot single-course merges without truncating other courses', async () => {
-  const sm = new SyncManager();
+test('SyncManager buildSnapshot single-course merges without truncating other courses', async (t) => {
+  const snapshotsDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-single-course-'));
+  t.after(() => fs.rm(snapshotsDir, { recursive: true, force: true }));
+  const sm = new SyncManager({ snapshotsDir });
 
   const mockClient = {
     checkStatus: async () => ({ authenticated: true, user: { id: 1, fullname: 'Student' } }),
