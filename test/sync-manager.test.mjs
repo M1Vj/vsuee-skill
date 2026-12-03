@@ -631,6 +631,44 @@ async function withCollectionManager(run) {
   }
 }
 
+test('failed snapshot publication leaves the authoritative latest snapshot unchanged', async () => {
+  await withCollectionManager(async sm => {
+    const base = collectionBaseline();
+    await sm.saveSnapshot(base);
+    const previousBytes = await fs.readFile(sm.latestFile, 'utf8');
+    await fs.unlink(sm.manifestFile);
+    await fs.mkdir(sm.manifestFile);
+    const proposed = { ...base, timestamp: '2026-09-02T00:00:00Z', courseCount: 0, courses: [] };
+    await assert.rejects(sm.saveSnapshot(proposed));
+    assert.equal(await fs.readFile(sm.latestFile, 'utf8'), previousBytes);
+    assert.deepEqual(await fs.readdir(sm.snapshotsDir).then(items => items.sort()), ['latest.json', 'manifest.json']);
+    await fs.rmdir(sm.manifestFile);
+    await sm.saveSnapshot(proposed);
+    assert.equal(await fs.readFile(sm.previousFile, 'utf8'), previousBytes);
+    assert.equal((await sm.getLatestSnapshot()).timestamp, proposed.timestamp);
+    assert.equal(JSON.parse(await fs.readFile(sm.manifestFile, 'utf8')).lastSyncTime, proposed.timestamp);
+    assert.deepEqual(await fs.readdir(sm.snapshotsDir).then(items => items.sort()), ['latest.json', 'manifest.json', 'previous.json']);
+  });
+});
+
+test('failed history rotation preserves the latest snapshot and retries without a stale staging directory', async () => {
+  await withCollectionManager(async sm => {
+    const base = collectionBaseline();
+    await sm.saveSnapshot(base);
+    const before = await fs.readFile(sm.latestFile, 'utf8');
+    await fs.mkdir(sm.previousFile);
+    const proposed = { ...base, timestamp: '2026-09-02T00:00:00Z' };
+    await assert.rejects(sm.saveSnapshot(proposed));
+    assert.equal(await fs.readFile(sm.latestFile, 'utf8'), before);
+    assert.equal((await fs.stat(sm.previousFile)).isDirectory(), true);
+    assert.equal((await fs.readdir(sm.snapshotsDir)).some(name => name.startsWith('.snapshot-')), false);
+    await fs.rmdir(sm.previousFile);
+    await sm.saveSnapshot(proposed);
+    assert.equal(await fs.readFile(sm.previousFile, 'utf8'), before);
+    assert.equal((await sm.getLatestSnapshot()).timestamp, proposed.timestamp);
+  });
+});
+
 for (const courseId of [null, 10]) {
   for (const collection of ['assignments', 'timeline']) {
     test(`buildSnapshot ${courseId ? 'single-course' : 'full'} ${collection} failure leaves saved snapshots and freshness unchanged`, async () => {
