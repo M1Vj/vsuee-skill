@@ -218,7 +218,8 @@ async function main() {
   }
 
   const command = positionalArgs[0] || 'status';
-  const otherSessionAction = ['get', 'set', 'auto', 'save-credentials'].includes(args[1]);
+  const otherSessionAction = args[0] === 'session' &&
+    ['get', 'set', 'auto', 'save-credentials'].includes(args[1]);
   const rawSessionIndex = args.indexOf('session');
   const rawClearAfterSession = rawSessionIndex >= 0 && args.indexOf('clear', rawSessionIndex + 1) >= 0;
   const sessionClearIntent = (command === 'session' &&
