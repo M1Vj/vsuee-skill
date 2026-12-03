@@ -843,6 +843,23 @@ test('persisted scoped timeline leaves unrelated additions, moves and removals f
   });
 });
 
+test('scoped timeline leaves a historical anonymous HTML event untouched and unreported', async () => {
+  await withCollectionManager(async sm => {
+    const base = collectionBaseline();
+    const unknown = { courseid: null, name: 'Anonymous HTML event', formattedtime: 'Previously seen' };
+    base.timeline = [unknown, timelineEvent(10, 10)];
+    const client = collectionClient(base);
+    client.getTimeline = async () => [{ ...timelineEvent(10, 10), timestart: 200 }];
+    await sm.saveSnapshot(base);
+    const scoped = await sm.buildSnapshot({ client, courseId: 10 });
+    const report = sm.diffSnapshots(base, scoped, { courseId: 10 }).changes;
+    assert.deepEqual(report.timelineRemoved, []);
+    assert.deepEqual(report.timelineChanged.map(event => event.id), [10]);
+    await sm.saveSnapshot(scoped);
+    assert.deepEqual((await sm.getLatestSnapshot()).timeline.find(event => event.id == null), unknown);
+  });
+});
+
 test('first scoped timeline stores selected and course-less events only', async () => {
   await withCollectionManager(async sm => {
     const client = collectionClient();
