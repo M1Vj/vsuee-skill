@@ -615,6 +615,42 @@ test('exportCalendarIcs prefers a confirmed timeline assignment due instant, not
   }
 });
 
+test('exportCalendarIcs confirms a native deadline only when its emitted UTC start matches', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-native-due-'));
+  const epoch = Date.parse('2026-12-12T04:00:00Z') / 1000;
+  try {
+    for (const [label, start, expectedCount] of [
+      ['exact UTC', '20261212T040000Z', 1],
+      ['different UTC', '20261212T050000Z', 2],
+      ['floating', '20261212T040000', 2],
+    ]) {
+      await t.test(label, async () => {
+        const client = new MoodleClient();
+        client.sesskey = 'synthetic-fixture';
+        client.fetchWithAuth = async () => ({ ok: true, text: async () => [
+          'BEGIN:VCALENDAR', 'BEGIN:VEVENT', 'UID:101@example.invalid',
+          `DTSTART:${start}`, 'DTEND:20261212T060000Z', 'SUMMARY:Native deadline',
+          'END:VEVENT', 'END:VCALENDAR',
+        ].join('\r\n') });
+        client.callAjax = async () => ({ events: [
+          { id: 101, name: 'Timeline deadline', instance: 1, eventtype: 'due',
+            timestart: epoch, modulename: 'assign', course: { id: 5 } },
+        ] });
+        client.getAssignments = async () => [
+          { id: 1, courseid: 5, name: 'Fallback deadline', duedate: '2026-12-12T15:00:00Z' },
+        ];
+        const { savedPath, eventCount } = await client.exportCalendarIcs(path.join(dir, label + '.ics'));
+        const content = await fs.readFile(savedPath, 'utf8');
+        assert.equal(eventCount, expectedCount);
+        assert.match(content, /SUMMARY:Native deadline/);
+        assert.equal(content.includes('SUMMARY:Fallback deadline Due'), expectedCount === 2);
+      });
+    }
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('foldIcsLine strictly respects RFC 5545 75-octet limit with UTF-8 multi-byte characters', () => {
   const lineWithUnicode = 'DESCRIPTION:Malugod na pagbati! Ito ay pagsusulit ukol sa mga aralin: 📝 Distributed Systems — Architecture & Synchronization (2026). Pakisuyong magpasa bago matapos ang takdang araw!';
   const folded = foldIcsLine(lineWithUnicode);
