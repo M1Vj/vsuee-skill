@@ -804,6 +804,54 @@ test('timeline removal filtering mirrors additions and includes global events', 
   assert.equal(sm.diffSnapshots(timelineSnapshot([timelineEvent(2, 200)]), timelineSnapshot([]), { courseId: 100 }).hasChanges, false);
 });
 
+test('persisted scoped timeline leaves unrelated additions, moves and removals for a full check', async () => {
+  const variants = {
+    unchanged: (id, course) => [timelineEvent(id, course)],
+    moved: (id, course) => [{ ...timelineEvent(id, course), timestart: 200 }],
+    removed: () => [],
+    added: (id, course) => [timelineEvent(id + 1, course)],
+  };
+  await withCollectionManager(async sm => {
+    for (const [selectedState, selected] of Object.entries(variants)) {
+      for (const [otherState, other] of Object.entries(variants)) {
+        const base = collectionBaseline();
+        // Omit old items for additions. Course-less events preserve existing report behavior.
+        base.timeline = [
+          timelineEvent(90, null),
+          ...(selectedState === 'added' ? [] : [timelineEvent(10, 10)]),
+          ...(otherState === 'added' ? [] : [timelineEvent(20, 20)]),
+        ];
+        const client = collectionClient(base);
+        client.getTimeline = async () => [
+          ...selected(10, 10), ...other(20, 20), { ...timelineEvent(90, null), timestart: 300 },
+        ];
+        await sm.saveSnapshot(base);
+        const scoped = await sm.buildSnapshot({ client, courseId: '10' });
+        const scopedDiff = sm.diffSnapshots(base, scoped, { courseId: 10 });
+        assert.ok(scopedDiff.changes.timelineChanged.some(event => event.id === 90));
+        assert.deepEqual(scoped.timeline.filter(event => event.courseid === 20),
+          base.timeline.filter(event => event.courseid === 20), otherState);
+        await sm.saveSnapshot(scoped);
+        const latest = await sm.getLatestSnapshot();
+        const full = await sm.buildSnapshot({ client });
+        const report = sm.diffSnapshots(latest, full).changes;
+        assert.deepEqual(report.timelineAdded.map(event => event.id), otherState === 'added' ? [21] : []);
+        assert.deepEqual(report.timelineChanged.map(event => event.id), otherState === 'moved' ? [20] : []);
+        assert.deepEqual(report.timelineRemoved.map(event => event.id), otherState === 'removed' ? [20] : []);
+      }
+    }
+  });
+});
+
+test('first scoped timeline stores selected and course-less events only', async () => {
+  await withCollectionManager(async sm => {
+    const client = collectionClient();
+    client.getTimeline = async () => [timelineEvent(10, 10), timelineEvent(20, 20), timelineEvent(90, null)];
+    const scoped = await sm.buildSnapshot({ client, courseId: 10 });
+    assert.deepEqual(scoped.timeline.map(event => event.id), [10, 90]);
+  });
+});
+
 test('timeline retained, moved, and added events are not removals', () => {
   const sm = new SyncManager();
   const old = timelineSnapshot([timelineEvent(1), timelineEvent(2)]);

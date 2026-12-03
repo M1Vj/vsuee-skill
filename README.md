@@ -238,7 +238,7 @@ Once installed, agents will automatically discover `vsuee` commands when asked q
 | :--- | :--- |
 | `vsuee sync` | Sync course catalog, detect new lessons, modified files, and deadline changes |
 | `vsuee sync --download-new` | Auto-download new, unhidden, or updated lecture materials |
-| `vsuee sync --course <id>` | Sync and diff a specific course only |
+| `vsuee sync --course <id>` | Sync and diff a specific course only; leave other courses’ timeline changes for a later check |
 | `vsuee diff` | Inspect differences between last two local sync snapshots |
 | `vsuee diff --live` | Live diff comparing remote portal against local snapshot |
 | `vsuee watch` | Continuous foreground monitoring loop (default: checks every 15 mins) |
