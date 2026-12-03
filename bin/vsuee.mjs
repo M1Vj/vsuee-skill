@@ -1620,15 +1620,19 @@ async function main() {
 
         const runCheck = async () => {
           const nowStr = new Date().toLocaleTimeString();
-          let saving = false;
+          let waitingForNetwork = false;
           try {
             await sm.withSnapshotWriter(async save => {
               if (!running) return;
+              waitingForNetwork = true;
               await client.ensureAuthenticated();
+              waitingForNetwork = false;
               if (!running) return;
               const oldSnapshot = await sm.getLatestSnapshot();
               if (!running) return;
-              const newSnapshot = await sm.buildSnapshot({ client, includeHidden: all, courseId, requireCompleteCourses: once });
+              waitingForNetwork = true;
+              const newSnapshot = await sm.buildSnapshot({ client, includeHidden: all, courseId, baseSnapshot: oldSnapshot, requireCompleteCourses: once });
+              waitingForNetwork = false;
               if (!running) return;
               const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
 
@@ -1641,17 +1645,17 @@ async function main() {
                 }
 
                 if (downloadNew) {
+                  waitingForNetwork = true;
                   const dl = await sm.autoDownloadNewMaterials(client, diffResult, dest);
+                  waitingForNetwork = false;
                   if (!running) return;
                   if (dl.downloaded > 0) {
                     console.log(`📥 Auto-downloaded ${dl.downloaded} new file(s).\n`);
                   }
                 }
 
-                saving = true;
                 await save(newSnapshot);
               } else if (diffResult.isInitial) {
-                saving = true;
                 await save(newSnapshot);
                 console.log(`[${nowStr}] Initial baseline snapshot saved (${newSnapshot.courseCount} courses, ${newSnapshot.totalModules} modules).`);
               } else {
@@ -1659,7 +1663,7 @@ async function main() {
               }
             });
           } catch (err) {
-            if (!running && !saving) return;
+            if (!running && waitingForNetwork) return;
             if (once) throw err;
             console.error(`[${nowStr}] Check warning (${err.message}).${running ? ` Retrying in ${intervalMins}m...` : ''}`);
           }

@@ -840,6 +840,42 @@ test('a failed snapshot commit still reports its error if a watcher stops during
   }
 });
 
+test('a failed snapshot read still reports its error if a watcher stops during it', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-writer-commit-stop-'));
+  try {
+    const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url);
+    const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url);
+    const argv = JSON.stringify([process.execPath, fileURLToPath(cliUrl), 'watch', '--once', '--no-notify']);
+    const code = `const { MoodleClient } = await import(${JSON.stringify(clientUrl.href)});
+      const { SyncManager } = await import(${JSON.stringify(new URL('../lib/sync-manager.mjs', import.meta.url).href)});
+      SyncManager.prototype.getLatestSnapshot = async () => {
+        process.emit('SIGTERM');
+        throw Error('Synthetic latest read failed');
+      };
+      globalThis.fetch = async () => { throw Error('Fixture forbids network'); };
+      MoodleClient.prototype.init = async () => {};
+      MoodleClient.prototype.ensureAuthenticated = async () => {};
+      MoodleClient.prototype.checkStatus = async () => ({ authenticated: true });
+      MoodleClient.prototype.getCourses = async () => [];
+      MoodleClient.prototype.getAssignments = async () => [];
+      MoodleClient.prototype.getTimeline = async () => [];
+      process.argv = ${argv}; await import(${JSON.stringify(cliUrl.href)});`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code],
+      { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Synthetic latest read failed/);
+    assert.doesNotMatch(result.stdout + result.stderr, /Initial baseline snapshot saved|Retrying/);
+    const snapshotsDir = path.join(home, '.config', 'vsuee', 'snapshots');
+    await assert.rejects(fs.stat(path.join(snapshotsDir, 'latest.json')), { code: 'ENOENT' });
+    await assert.rejects(fs.stat(path.join(snapshotsDir, 'snapshot-writer.lock')), { code: 'ENOENT' });
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
 test('a failed snapshot operation releases its writer reservation', async () => {
   await withCollectionManager(async sm => {
     await assert.rejects(sm.withSnapshotWriter(async () => { throw new Error('Synthetic operation failed'); }),
