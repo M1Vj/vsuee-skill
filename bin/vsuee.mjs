@@ -1581,11 +1581,11 @@ async function main() {
 
         console.log('\n======================================================');
         console.log(` VSUEE Course Watcher — Monitoring for Changes`);
-        console.log(` Interval:              Every ${intervalMins} minute(s)`);
+        console.log(` Interval:              ${once ? 'Single check' : `Every ${intervalMins} minute(s)`}`);
         console.log(` Auto-download:         ${downloadNew ? 'ENABLED' : 'DISABLED'}`);
         console.log(` Desktop Notifications: ${notify ? 'ENABLED' : 'DISABLED'}`);
         console.log(` Target:                ${courseId ? 'Course ' + courseId : (all ? 'All courses (including hidden)' : 'Active courses')}`);
-        console.log(' Press Ctrl-C to stop.');
+        if (!once) console.log(' Press Ctrl-C to stop.');
         console.log('======================================================\n');
 
         let running = true;
@@ -1599,7 +1599,7 @@ async function main() {
           try {
             await client.ensureAuthenticated();
             const oldSnapshot = await sm.getLatestSnapshot();
-            const newSnapshot = await sm.buildSnapshot({ client, includeHidden: all, courseId });
+            const newSnapshot = await sm.buildSnapshot({ client, includeHidden: all, courseId, requireCompleteCourses: once });
             const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
 
             if (diffResult.hasChanges) {
@@ -1619,12 +1619,13 @@ async function main() {
 
               await sm.saveSnapshot(newSnapshot);
             } else if (diffResult.isInitial) {
-              console.log(`[${nowStr}] Initial baseline snapshot saved (${newSnapshot.courseCount} courses, ${newSnapshot.totalModules} modules).`);
               await sm.saveSnapshot(newSnapshot);
+              console.log(`[${nowStr}] Initial baseline snapshot saved (${newSnapshot.courseCount} courses, ${newSnapshot.totalModules} modules).`);
             } else {
-              console.log(`[${nowStr}] Checked ${newSnapshot.courseCount} courses (${newSnapshot.totalModules} modules). No new updates. Next check in ${intervalMins}m.`);
+              console.log(`[${nowStr}] Checked ${newSnapshot.courseCount} courses (${newSnapshot.totalModules} modules). No new updates.${once ? '' : ` Next check in ${intervalMins}m.`}`);
             }
           } catch (err) {
+            if (once) throw err;
             console.error(`[${nowStr}] Check warning (${err.message}). Retrying in ${intervalMins}m...`);
           }
         };

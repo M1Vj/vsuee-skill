@@ -823,9 +823,9 @@ test('timeline empty, missing, initial and duplicate identities remain compatibl
   assert.match(sm.formatDiffReport(sm.diffSnapshots(withoutTime, timelineSnapshot([]))), /Untimed/);
 });
 
-for (const command of ['sync', 'watch']) {
-  for (const failing of [false, true]) {
-    test(`${command} real CLI ${failing ? 'preserves on failed fetch' : 'persists timeline-only disappearance and does not repeat'}`, async () => {
+for (const command of ['sync', 'watch', 'monitor']) {
+  for (const failure of command === 'sync' ? [null, 'timeline'] : [null, 'timeline', 'course']) {
+    test(`${command} real CLI ${failure ? 'preserves on failed ' + failure + ' fetch' : 'persists timeline-only disappearance and does not repeat'}`, async () => {
       const { spawnSync } = await import('node:child_process');
       const { fileURLToPath } = await import('node:url');
       const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-timeline-cli-'));
@@ -836,16 +836,19 @@ for (const command of ['sync', 'watch']) {
         const before = await fs.readFile(sm.latestFile);
         const preload = path.join(home, 'offline.mjs');
         const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url).href;
-        await fs.writeFile(preload, `import { MoodleClient } from ${JSON.stringify(clientUrl)};\nglobalThis.fetch = async () => { throw new Error('network forbidden'); };\nMoodleClient.prototype.init = async function() {};\nMoodleClient.prototype.checkStatus = async function() { return { authenticated: true }; };\nMoodleClient.prototype.ensureAuthenticated = async function() {};\nMoodleClient.prototype.getCourses = async function() { return []; };\nMoodleClient.prototype.getAssignments = async function() { return []; };\nMoodleClient.prototype.getTimeline = async function() { ${failing ? "throw new Error('synthetic unavailable');" : 'return [];'} };\n`);
+        await fs.writeFile(preload, `import { MoodleClient } from ${JSON.stringify(clientUrl)};\nglobalThis.fetch = async () => { throw new Error('network forbidden'); };\nMoodleClient.prototype.init = async function() {};\nMoodleClient.prototype.checkStatus = async function() { return { authenticated: true }; };\nMoodleClient.prototype.ensureAuthenticated = async function() {};\nMoodleClient.prototype.getCourses = async function() { return ${failure === 'course' ? '[{ id: 100, fullname: "Synthetic course" }]' : '[]'}; };\nMoodleClient.prototype.getCourseContents = async function() { throw new Error('https://example.invalid/synthetic-private-marker'); };\nMoodleClient.prototype.getAssignments = async function() { return []; };\nMoodleClient.prototype.getTimeline = async function() { ${failure === 'timeline' ? "throw new Error('synthetic unavailable');" : 'return [];'} };\n`);
         const cli = fileURLToPath(new URL('../bin/vsuee.mjs', import.meta.url));
-        const cliArgs = [command, ...(command === 'watch' ? ['--once', '--no-notify'] : ['--json'])];
+        const cliArgs = [command, ...(command === 'sync' ? ['--json'] : ['--once', '--no-notify'])];
         const { pathToFileURL } = await import('node:url');
         const args = ['--input-type=module', '--eval', `await import(${JSON.stringify(pathToFileURL(preload).href)}); process.argv = [process.execPath, ${JSON.stringify(cli)}, ...${JSON.stringify(cliArgs)}]; await import(${JSON.stringify(pathToFileURL(cli).href)});`];
         const run = () => spawnSync(process.execPath, args, {env: {...process.env, HOME: home, USERPROFILE: home, VSUEE_SKIP_LIVE:'1'}, encoding:'utf8', timeout:10000});
         const first = run();
         assert.equal(first.error, undefined);
-        if (failing) {
-          assert.match(first.stdout + first.stderr, /Unable to fetch the timeline/);
+        if (failure) {
+          assert.equal(first.status, 1, 'a failed one-shot check must fail the invoking job');
+          assert.match(first.stderr, failure === 'course' ? /Unable to fetch course contents/ : /Unable to fetch the timeline/);
+          assert.doesNotMatch(first.stderr, /synthetic-private-marker/);
+          assert.doesNotMatch(first.stdout + first.stderr, /Retrying|Next check|No new updates/);
           assert.deepEqual(await fs.readFile(sm.latestFile), before);
           return;
         }
@@ -857,7 +860,10 @@ for (const command of ['sync', 'watch']) {
         assert.equal(second.status, 0, second.stderr);
         assert.deepEqual(await fs.readFile(sm.latestFile), persisted);
         if (command === 'sync') assert.equal(JSON.parse(second.stdout).hasChanges, false);
-        else assert.match(second.stdout, /No new updates/);
+        else {
+          assert.match(second.stdout, /No new updates/);
+          assert.doesNotMatch(second.stdout, /Next check|Press Ctrl-C/);
+        }
       } finally { await fs.rm(home, {recursive:true, force:true}); }
     });
   }
