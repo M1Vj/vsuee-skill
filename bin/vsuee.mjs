@@ -218,6 +218,17 @@ async function main() {
   }
 
   const command = positionalArgs[0] || 'status';
+  const otherSessionAction = args[0] === 'session' &&
+    ['get', 'set', 'auto', 'save-credentials'].includes(args[1]);
+  const rawSessionIndex = args.indexOf('session');
+  const rawClearAfterSession = rawSessionIndex >= 0 && args.indexOf('clear', rawSessionIndex + 1) >= 0;
+  const sessionClearIntent = (command === 'session' &&
+    (args[1] === 'clear' || (rawClearAfterSession && !otherSessionAction))) ||
+    ((positionalArgs.length === 0 || command === 'clear') && rawClearAfterSession);
+  // Unlike read-only dispatch, a local deletion must not ignore unknown options or operands.
+  const sessionClearArgs = sessionClearIntent ? args.filter(arg => arg !== '--json') : [];
+  const clearSession = sessionClearArgs.length === 2 &&
+    sessionClearArgs[0] === 'session' && sessionClearArgs[1] === 'clear';
 
   const isJson = args.includes('--json');
   const watchStop = command === 'watch' || command === 'monitor' ? new AbortController() : null;
@@ -246,8 +257,9 @@ async function main() {
   };
 
   try {
+    if (sessionClearIntent && !clearSession) throw new Error('Usage: vsuee session clear [--json]');
     // Local clearing does not need to load credentials or create the config directory.
-    if (command !== 'session' || args[1] !== 'clear') {
+    if (!clearSession) {
       try {
         await client.init();
       } catch (err) {
@@ -332,7 +344,7 @@ async function main() {
       }
 
       case 'session': {
-        const sub = args[1] || 'get';
+        const sub = clearSession ? 'clear' : args[1] || 'get';
         if (sub === 'get') {
           console.log(JSON.stringify({
             sessionCookie: client.sessionCookie,

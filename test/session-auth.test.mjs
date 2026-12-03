@@ -444,6 +444,96 @@ test('session clear reports local removal failure and is idempotent when the fil
 });
 
 
+test('session clear accepts only the documented JSON flag in any position', async (t) => {
+  const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+  const usage = 'Usage: vsuee session clear [--json]';
+  const sentinel = JSON.stringify({ sessionCookie: 'synthetic-only' });
+
+  function run(home, args) {
+    const script = `
+      globalThis.fetch = () => {
+        process.stderr.write('Unexpected external fetch');
+        throw new Error('Unexpected external fetch');
+      };
+      process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(cli))}, ...${JSON.stringify(args)}];
+      await import(${JSON.stringify(cli.href)});
+    `;
+    const env = { HOME: home, USERPROFILE: home, TZ: 'UTC' };
+    if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env, encoding: 'utf8', timeout: 10_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    return result;
+  }
+
+  for (const args of [
+    ['session', 'clear'],
+    ['--json', 'session', 'clear'],
+    ['session', '--json', 'clear'],
+    ['session', 'clear', '--json'],
+  ]) {
+    const home = createTestDirectory(t);
+    const dir = path.join(home, '.config', 'vsuee');
+    const file = path.join(dir, 'session.json');
+    const empty = run(home, args);
+    assert.equal(empty.status, 0);
+    assert.equal(empty.stderr, '');
+    assert.equal(empty.stdout, 'Cleared saved VSUEE session.\n');
+    await assert.rejects(fs.stat(path.join(home, '.config')), { code: 'ENOENT' });
+
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(file, sentinel);
+    await fs.writeFile(path.join(dir, 'unrelated'), 'keep');
+    const seeded = run(home, args);
+    assert.equal(seeded.status, 0);
+    assert.equal(seeded.stderr, '');
+    assert.equal(seeded.stdout, empty.stdout);
+    await assert.rejects(fs.stat(file), { code: 'ENOENT' });
+    assert.equal(await fs.readFile(path.join(dir, 'unrelated'), 'utf8'), 'keep');
+  }
+
+  for (const args of [
+    ['--dry-run', 'session', 'clear'],
+    ['session', '--dry-run', 'clear'],
+    ['session', 'clear', '--dry-run'],
+    ['session', 'clear', '--json=false'],
+    ['session', '--', 'clear'],
+    ['--course', 'unused', 'session', 'clear'],
+    ['session', '--course', 'clear'],
+    ['session', '--out', 'clear', '--json'],
+    ['--course', 'session', 'clear'],
+    ['session', 'unknown', 'clear'],
+    ['session', '--course', 'clear', 'get'],
+    ['--json', 'session', '--course', 'clear', 'get'],
+    ['--course', 'session', '--out', 'clear'],
+    ['--course', 'set', 'session', 'clear'],
+    ['--out', 'set', 'session', 'clear'],
+    ['--course', 'get', 'session', 'clear'],
+    ['--json', 'session', 'clear', 'extra'],
+  ]) {
+    const home = createTestDirectory(t);
+    const file = path.join(home, '.config', 'vsuee', 'session.json');
+    const empty = run(home, args);
+    assert.equal(empty.status, 1);
+    assert.equal(empty.stdout, '');
+    await assert.rejects(fs.stat(path.join(home, '.config')), { code: 'ENOENT' });
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, sentinel);
+    const denied = run(home, args);
+    assert.equal(denied.status, 1);
+    assert.equal(denied.stdout, '');
+    if (args.includes('--json')) {
+      assert.deepEqual(JSON.parse(denied.stderr), { error: true, message: usage });
+    } else {
+      assert.equal(denied.stderr.trim(), `[VSUEE Error] ${usage}`);
+    }
+    assert.ok((await fs.lstat(file)).isFile());
+    assert.equal(await fs.readFile(file, 'utf8'), sentinel);
+  }
+});
+
 test('CLI config initialization failures use the selected error format without exposing paths', async (t) => {
   const home = createTestDirectory(t);
   const configParent = path.join(home, '.config');
