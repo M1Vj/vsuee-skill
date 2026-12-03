@@ -220,7 +220,8 @@ async function main() {
   const command = positionalArgs[0] || 'status';
 
   const isJson = args.includes('--json');
-  const client = new MoodleClient();
+  const watchStop = command === 'watch' || command === 'monitor' ? new AbortController() : null;
+  const client = new MoodleClient({ signal: watchStop?.signal });
   // Local clearing does not need to load credentials or create the config directory.
   if (command !== 'session' || args[1] !== 'clear') await client.init();
 
@@ -1613,11 +1614,13 @@ async function main() {
         let wakePoll;
         const stop = () => {
           running = false;
+          watchStop.abort();
           wakePoll?.();
         };
 
         const runCheck = async () => {
           const nowStr = new Date().toLocaleTimeString();
+          let saving = false;
           try {
             await sm.withSnapshotWriter(async save => {
               if (!running) return;
@@ -1645,8 +1648,10 @@ async function main() {
                   }
                 }
 
+                saving = true;
                 await save(newSnapshot);
               } else if (diffResult.isInitial) {
+                saving = true;
                 await save(newSnapshot);
                 console.log(`[${nowStr}] Initial baseline snapshot saved (${newSnapshot.courseCount} courses, ${newSnapshot.totalModules} modules).`);
               } else {
@@ -1654,6 +1659,7 @@ async function main() {
               }
             });
           } catch (err) {
+            if (!running && !saving) return;
             if (once) throw err;
             console.error(`[${nowStr}] Check warning (${err.message}).${running ? ` Retrying in ${intervalMins}m...` : ''}`);
           }

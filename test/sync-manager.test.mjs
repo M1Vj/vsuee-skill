@@ -761,6 +761,85 @@ test('stopping a watcher around lock acquisition or collection does not start ne
   }
 });
 
+test('stopping a watcher aborts its pending HTTP operation before releasing the writer', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-writer-abort-'));
+  try {
+    const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url);
+    const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url);
+    for (const command of ['watch', 'monitor']) {
+      const argv = JSON.stringify([process.execPath, fileURLToPath(cliUrl), command, '--once', '--no-notify']);
+      const code = `const { MoodleClient } = await import(${JSON.stringify(clientUrl.href)});
+        MoodleClient.prototype.init = async () => {};
+        MoodleClient.prototype.ensureAuthenticated = async function() {
+          await this.fetchWithAuth('https://example.invalid/vsuee-offline-abort');
+        };
+        globalThis.fetch = (_url, { signal } = {}) => new Promise((resolve, reject) => {
+          const guard = setTimeout(() => reject(Error('Fixture saw no transport abort')), 500);
+          signal?.addEventListener('abort', () => {
+            clearTimeout(guard);
+            console.log('Synthetic transport aborted');
+            reject(signal.reason);
+          }, { once: true });
+          setImmediate(() => process.emit('SIGTERM'));
+        });
+        process.argv = ${argv}; await import(${JSON.stringify(cliUrl.href)});`;
+      const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code],
+        { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });
+      assert.equal(result.error, undefined);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stderr, '');
+      assert.match(result.stdout, /Synthetic transport aborted[\s\S]*Watcher stopped by user/);
+      const snapshotsDir = path.join(home, '.config', 'vsuee', 'snapshots');
+      assert.deepEqual(await fs.readdir(snapshotsDir), []);
+    }
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+test('a failed snapshot commit still reports its error if a watcher stops during it', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-writer-commit-stop-'));
+  try {
+    const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url);
+    const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url);
+    const argv = JSON.stringify([process.execPath, fileURLToPath(cliUrl), 'watch', '--once', '--no-notify']);
+    const code = `const { MoodleClient } = await import(${JSON.stringify(clientUrl.href)});
+      const { default: fs } = await import('node:fs/promises');
+      const { basename } = await import('node:path');
+      const rename = fs.rename;
+      fs.rename = async (source, dest) => {
+        if (basename(dest) === 'latest.json') {
+          process.emit('SIGTERM');
+          throw Error('Synthetic final rename failed');
+        }
+        return rename(source, dest);
+      };
+      globalThis.fetch = async () => { throw Error('Fixture forbids network'); };
+      MoodleClient.prototype.init = async () => {};
+      MoodleClient.prototype.ensureAuthenticated = async () => {};
+      MoodleClient.prototype.checkStatus = async () => ({ authenticated: true });
+      MoodleClient.prototype.getCourses = async () => [];
+      MoodleClient.prototype.getAssignments = async () => [];
+      MoodleClient.prototype.getTimeline = async () => [];
+      process.argv = ${argv}; await import(${JSON.stringify(cliUrl.href)});`;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code],
+      { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8', timeout: 10000 });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Synthetic final rename failed/);
+    assert.doesNotMatch(result.stdout + result.stderr, /Initial baseline snapshot saved|Retrying/);
+    const snapshotsDir = path.join(home, '.config', 'vsuee', 'snapshots');
+    await assert.rejects(fs.stat(path.join(snapshotsDir, 'latest.json')), { code: 'ENOENT' });
+    await assert.rejects(fs.stat(path.join(snapshotsDir, 'snapshot-writer.lock')), { code: 'ENOENT' });
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
 test('a failed snapshot operation releases its writer reservation', async () => {
   await withCollectionManager(async sm => {
     await assert.rejects(sm.withSnapshotWriter(async () => { throw new Error('Synthetic operation failed'); }),
