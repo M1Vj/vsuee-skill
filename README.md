@@ -242,6 +242,7 @@ Once installed, agents will automatically discover `vsuee` commands when asked q
 | `vsuee diff` | Inspect differences between last two local sync snapshots |
 | `vsuee diff --live` | Live diff comparing remote portal against local snapshot |
 | `vsuee watch` | Continuous foreground monitoring loop (default: checks every 15 mins) |
+| `vsuee watch --once` | Check once; exits nonzero if the check fails |
 | `vsuee watch --interval <mins>` | Configure watch interval |
 | `vsuee watch --download-new` | Auto-download new slides as soon as uploaded |
 | `vsuee daemon install` | Register background macOS LaunchAgent (`edu.vsu.vsuee-watcher`) |

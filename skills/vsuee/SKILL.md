@@ -57,7 +57,7 @@ Course snapshots and diff baselines live at:
 | `vsuee watch --interval <m>` | Set watch polling interval in minutes (default: 15) |
 | `vsuee watch --download-new` | Auto-download new/updated lecture slides/materials as soon as uploaded |
 | `vsuee watch --no-notify` | Disable desktop notifications |
-| `vsuee watch --once` | Run a single watch verification check and exit |
+| `vsuee watch --once` | Run a single watch verification check; exits nonzero if the check fails |
 | `vsuee daemon <cmd>` | Manage background macOS launchd monitoring daemon (`install`, `status`, `logs`, `stop`, `start`, `uninstall`) |
 
 ### 3. Deadlines, Assignments & Grades
