@@ -967,6 +967,14 @@ test('watch aliases reject unsafe intervals without authenticating or scheduling
         assert.match(result.stderr, /--interval must be a number from 1 to 35791 minutes/);
         assert.doesNotMatch(result.stdout, /AUTH|TIMER/);
       }
+      for (const args of [['--interval', '--interval=1'], ['--interval=1', '--interval=0'],
+        ['--interval=1', '--interval=2']]) {
+        const result = run(alias, args);
+        assert.equal(result.error, undefined);
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /Specify --interval at most once/);
+        assert.doesNotMatch(result.stdout, /AUTH|TIMER/);
+      }
       for (const [args, expected] of [[[], 900000], [['--interval', '1'], 60000],
         [['--interval=1.5'], 90000], [['--interval=35791'], 2147460000]]) {
         const result = run(alias, args);
