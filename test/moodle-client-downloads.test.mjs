@@ -1184,6 +1184,53 @@ test('native UTC start-only calendar events keep their implicit ends', async () 
       const record = row(id + '@example.invalid');
       assert.ok(record.includes('DTSTART:' + start + '\r\n'), id);
       assert.doesNotMatch(record, /^DTEND[:;]/m, id + ' must keep its implicit end');
+      assert.doesNotMatch(record, /^DURATION[:;]/m, id + ' must not copy a nested alarm duration');
+    }
+  } finally {
+    await fs.rm(dir, { force: true, recursive: true });
+  }
+});
+
+test('native UTC calendar events keep positive event durations', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-duration-'));
+  try {
+    const valid = ['PT90M', '+P2DT3H', 'P1W', 'P2D', 'PT45S', 'PT2H15M20S', 'P0DT0H0M1S', 'pt15m'];
+    const invalid = ['P', 'PT', 'P1DT', 'PT1M2H', '-PT10M', 'PT0S', 'P1W1D', 'PT1H2S'];
+    const cases = [
+      ...valid.map((duration, i) => ({ label: 'valid-' + i, duration, shouldKeepDuration: true })),
+      ...invalid.map((duration, i) => ({ label: 'invalid-' + i, duration, shouldKeepDuration: false })),
+      { label: 'explicit-end', duration: 'PT90M', end: '20300101T063000Z', shouldKeepDuration: false },
+    ];
+    const calendar = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Offline test//EN',
+      ...cases.flatMap(({ label, duration, end }) => [
+        'BEGIN:VEVENT', 'UID:' + label + '@example.invalid', 'DTSTAMP:20200101T000000Z',
+        'DTSTART:20300101T040000Z', 'DURATION:' + duration, ...(end ? ['DTEND:' + end] : []),
+        'SUMMARY:Duration fixture', 'END:VEVENT',
+      ]),
+      'END:VCALENDAR', '',
+    ].join('\r\n');
+    const client = {
+      sesskey: 'offline-fixture',
+      baseUrl: 'https://example.invalid',
+      async fetchWithAuth() { return { ok: true, text: async () => calendar }; },
+      async getTimeline() { return []; },
+      async getAssignments() { return []; },
+    };
+    const dest = path.join(dir, 'duration.ics');
+    const { eventCount } = await MoodleClient.prototype.exportCalendarIcs.call(client, dest, { includeAlarms: false });
+    assert.equal(eventCount, cases.length);
+    const ics = await fs.readFile(dest, 'utf8');
+    const events = [...ics.matchAll(/^BEGIN:VEVENT\r\n([\s\S]*?)^END:VEVENT\r\n/gm)].map(m => m[1]);
+    assert.equal(events.length, cases.length);
+    for (const { label, duration, end, shouldKeepDuration } of cases) {
+      const lines = events.find(row => row.startsWith('UID:' + label + '@example.invalid\r\n'))?.split('\r\n');
+      assert.ok(lines, label);
+      assert.ok(lines.includes('DTSTART:20300101T040000Z'), label);
+      const actual = lines.filter(line => line.startsWith('DURATION:'));
+      assert.deepEqual(actual, shouldKeepDuration ? ['DURATION:' + duration.toUpperCase()] : [], label);
+      if (shouldKeepDuration) assert.ok(!lines.some(line => line.startsWith('DTEND:')), label);
+      if (end) assert.ok(lines.includes('DTEND:' + end), label);
     }
   } finally {
     await fs.rm(dir, { force: true, recursive: true });
