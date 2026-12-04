@@ -1218,13 +1218,18 @@ test('native UTC calendar events keep positive event durations', async () => {
       async getAssignments() { return []; },
     };
     const dest = path.join(dir, 'duration.ics');
-    const { eventCount } = await MoodleClient.prototype.exportCalendarIcs.call(client, dest, { includeAlarms: false });
-    assert.equal(eventCount, cases.length);
+    const { eventCount, skippedUnresolvedCalendarTimes } = await MoodleClient.prototype.exportCalendarIcs.call(client, dest, { includeAlarms: false });
+    assert.equal(skippedUnresolvedCalendarTimes, invalid.length);
+    assert.equal(eventCount, valid.length + 1);
     const ics = await fs.readFile(dest, 'utf8');
     const events = [...ics.matchAll(/^BEGIN:VEVENT\r\n([\s\S]*?)^END:VEVENT\r\n/gm)].map(m => m[1]);
-    assert.equal(events.length, cases.length);
+    assert.equal(events.length, eventCount);
     for (const { label, duration, end, shouldKeepDuration } of cases) {
       const lines = events.find(row => row.startsWith('UID:' + label + '@example.invalid\r\n'))?.split('\r\n');
+      if (!shouldKeepDuration && !end) {
+        assert.equal(lines, undefined, label + ' must not turn into an invented end');
+        continue;
+      }
       assert.ok(lines, label);
       assert.ok(lines.includes('DTSTART:20300101T040000Z'), label);
       const actual = lines.filter(line => line.startsWith('DURATION:'));
@@ -1320,6 +1325,7 @@ test('calendar writer rejects malformed date-only records without timing fallbac
 test('native calendar keeps timezone definitions and wall times or admits a timeline fallback', async (t) => {
   const fixed = 'Asia/Manila', eastern = 'School/Eastern', conflict = 'Fixture/Conflict';
   const malformed = 'Fixture/Malformed', blank = 'Fixture/Blank', padded = 'Fixture/Padded';
+  const parameterized = 'Fixture/Parameterized', paramConflict = 'Fixture/ParameterConflict';
   const obs = (kind, date, from, to, rule) => [
     'BEGIN:' + kind, 'DTSTART:' + date, 'TZOFFSETFROM:' + from, 'TZOFFSETTO:' + to,
     ...(rule ? ['RRULE:' + rule] : []), 'END:' + kind,
@@ -1328,6 +1334,7 @@ test('native calendar keeps timezone definitions and wall times or admits a time
   const winter = obs('STANDARD', '20071104T020000', '-0400', '-0500', 'FREQ=YEARLY;BYMONTH=11;BYDAY=1SU');
   const summer = obs('DAYLIGHT', '20070311T020000', '-0500', '-0400', 'FREQ=YEARLY;BYMONTH=3;BYDAY=2SU');
   const zone = (id, ...parts) => ['BEGIN:VTIMEZONE', 'TZID:' + id, ...parts.flat(), 'END:VTIMEZONE'];
+  const withParam = (id) => zone(id, ph).map(line => line === 'TZID:' + id ? 'TZID;X-LABEL="Reference: Campus":' + id : line);
   const stamp = (field, id, date) => field + ';TZID=' + id + ':' + date;
   const row = (tz, start, end) => [stamp('DTSTART', tz, start), stamp('DTEND', tz, end)];
   const cases = [
@@ -1339,6 +1346,10 @@ test('native calendar keeps timezone definitions and wall times or admits a time
     ['duration', [stamp('DTSTART', eastern, '20070310T120000'), 'DURATION:P1D']],
     ['float', ['DTSTART:20300715T090000', 'DTEND:20300715T103000']],
     ['utc', ['DTSTART:20300715T090000Z', 'DTEND:20300715T103000Z']],
+    ['utc-case', ['DTSTART:20300715t090000z', 'DTEND:20300715t103000z'],
+      ['DTSTART:20300715T090000Z', 'DTEND:20300715T103000Z']],
+    ['utc-open-case', ['DTSTART:20300716t090000z'], ['DTSTART:20300716T090000Z']],
+    ['params', row(parameterized, '20301212T120000', '20301212T130000')],
     ['date', ['DTSTART;VALUE=DATE:20300715', 'DTEND;VALUE=DATE:20300716']],
   ];
   const rejected = [
@@ -1349,17 +1360,21 @@ test('native calendar keeps timezone definitions and wall times or admits a time
     ['775', row(blank, '20300617T090000', '20300617T103000')],
     ['776', []],
     ['777', row(padded, '20300617T090000', '20300617T103000')],
+    ['778', row(paramConflict, '20300617T090000', '20300617T103000')],
+    ['779', row(fixed, '20300617T090000', '20300617T090000')],
+    ['780', ['DTSTART:20300715T103000', 'DTEND:20300715T090000']],
   ];
   const native = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Offline fixture//EN',
     ...[...cases, ...rejected].flatMap(([id, timing]) => [
       'BEGIN:VEVENT', 'UID:' + id + '@example.invalid', 'DTSTAMP:20200101T000000Z',
-      ...timing, 'SUMMARY:Fixture ' + id, 'CATEGORIES:Course ' + (/^77/.test(id) ? '9' : '5'), 'END:VEVENT',
+      ...timing, 'SUMMARY:Fixture ' + id, 'CATEGORIES:Course ' + (rejected.some(([rejectedId]) => rejectedId === id) ? '9' : '5'), 'END:VEVENT',
     ]),
     ...zone(fixed, ph), ...zone(eastern, winter, summer), ...zone('Fixture/Unused', ph),
     ...zone(conflict, ph), ...zone(conflict, obs('STANDARD', '19700101T000000', '+0700', '+0700')),
     ...zone(malformed, ph), ...zone(malformed, ['TZID:' + malformed, ...ph]),
     ...zone(blank, ['TZID:', ...ph]), ...zone(padded + ' ', ph), ...zone(fixed + ' ', ph),
+    ...withParam(parameterized), ...zone(paramConflict, ph), ...withParam(paramConflict),
     'END:VCALENDAR', '',
   ].join('\r\n');
   const client = {
@@ -1374,9 +1389,9 @@ test('native calendar keeps timezone definitions and wall times or admits a time
   const receipt = await MoodleClient.prototype.exportCalendarIcs.call(client, dest, { includeAlarms: false });
   const result = (await fs.readFile(dest, 'utf8')).replace(/\r\n[ \t]/g, '');
   const events = [...result.matchAll(/^BEGIN:VEVENT\r\n([\s\S]*?)^END:VEVENT\r\n/gm)].map(m => m[1].split('\r\n'));
-  for (const [id, timing] of cases) {
+  for (const [id, timing, expected = timing] of cases) {
     const event = events.find(lines => lines.includes('UID:' + id + '@example.invalid'));
-    assert.deepEqual(event?.filter(s => /^(?:DTSTART|DTEND|DURATION)[:;]/.test(s)), timing, id);
+    assert.deepEqual(event?.filter(s => /^(?:DTSTART|DTEND|DURATION)[:;]/.test(s)), expected, id);
   }
   for (const [id] of rejected) {
     assert.ok(!events.some(lines => lines.includes('UID:' + id + '@example.invalid')), id);
@@ -1387,13 +1402,13 @@ test('native calendar keeps timezone definitions and wall times or admits a time
   assert.equal(receipt.skippedUnresolvedCalendarTimes, rejected.length);
   assert.equal(events.length, receipt.eventCount);
   const zones = [...result.matchAll(/^BEGIN:VTIMEZONE\r\n([\s\S]*?)^END:VTIMEZONE\r\n/gm)].map(m => m[1]);
-  assert.equal(zones.length, 2, 'only used, uniquely defined timezone blocks are included');
+  assert.equal(zones.length, 3, 'only used, uniquely defined timezone blocks are included');
   const scoped = await MoodleClient.prototype.exportCalendarIcs.call(client, path.join(dir, 'course.ics'), {
     courseId: 5, includeAlarms: false,
   });
   assert.equal(scoped.eventCount, cases.length);
   assert.equal(scoped.skippedUnresolvedCalendarTimes, undefined, 'other courses do not affect warning counts');
-  for (const [id, parts] of [[fixed, [ph]], [eastern, [winter, summer]]]) {
+  for (const [id, parts] of [[fixed, [ph]], [eastern, [winter, summer]], [parameterized, [ph]]]) {
     const matched = zones.filter(z => z.split('\r\n').includes('TZID:' + id));
     assert.equal(matched.length, 1, id);
     for (const part of parts) {
