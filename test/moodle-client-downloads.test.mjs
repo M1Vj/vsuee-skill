@@ -1184,6 +1184,7 @@ test('native UTC start-only calendar events keep their implicit ends', async () 
       const record = row(id + '@example.invalid');
       assert.ok(record.includes('DTSTART:' + start + '\r\n'), id);
       assert.doesNotMatch(record, /^DTEND[:;]/m, id + ' must keep its implicit end');
+      assert.doesNotMatch(record, /^DURATION[:;]/m, id + ' must not copy a nested alarm duration');
     }
   } finally {
     await fs.rm(dir, { force: true, recursive: true });
