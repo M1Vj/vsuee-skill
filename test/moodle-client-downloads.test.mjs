@@ -1319,6 +1319,7 @@ test('calendar writer rejects malformed date-only records without timing fallbac
 
 test('native calendar keeps timezone definitions and wall times or admits a timeline fallback', async (t) => {
   const fixed = 'Asia/Manila', eastern = 'School/Eastern', conflict = 'Fixture/Conflict';
+  const malformed = 'Fixture/Malformed', blank = 'Fixture/Blank', padded = 'Fixture/Padded';
   const obs = (kind, date, from, to, rule) => [
     'BEGIN:' + kind, 'DTSTART:' + date, 'TZOFFSETFROM:' + from, 'TZOFFSETTO:' + to,
     ...(rule ? ['RRULE:' + rule] : []), 'END:' + kind,
@@ -1344,21 +1345,27 @@ test('native calendar keeps timezone definitions and wall times or admits a time
     ['771', row('Fixture/Missing', '20300617T090000', '20300617T103000')],
     ['772', row(conflict, '20300617T090000', '20300617T103000')],
     ['773', [stamp('DTSTART', fixed, '20300617T090000'), stamp('DTEND', 'Fixture/Missing', '20300617T103000')]],
+    ['774', row(malformed, '20300617T090000', '20300617T103000')],
+    ['775', row(blank, '20300617T090000', '20300617T103000')],
+    ['776', []],
+    ['777', row(padded, '20300617T090000', '20300617T103000')],
   ];
   const native = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Offline fixture//EN',
     ...[...cases, ...rejected].flatMap(([id, timing]) => [
       'BEGIN:VEVENT', 'UID:' + id + '@example.invalid', 'DTSTAMP:20200101T000000Z',
-      ...timing, 'SUMMARY:Fixture ' + id, 'END:VEVENT',
+      ...timing, 'SUMMARY:Fixture ' + id, 'CATEGORIES:Course ' + (/^77/.test(id) ? '9' : '5'), 'END:VEVENT',
     ]),
     ...zone(fixed, ph), ...zone(eastern, winter, summer), ...zone('Fixture/Unused', ph),
     ...zone(conflict, ph), ...zone(conflict, obs('STANDARD', '19700101T000000', '+0700', '+0700')),
+    ...zone(malformed, ph), ...zone(malformed, ['TZID:' + malformed, ...ph]),
+    ...zone(blank, ['TZID:', ...ph]), ...zone(padded + ' ', ph), ...zone(fixed + ' ', ph),
     'END:VCALENDAR', '',
   ].join('\r\n');
   const client = {
     sesskey: 'offline-fixture', baseUrl: 'https://example.invalid',
     async fetchWithAuth() { return { ok: true, text: async () => native }; },
-    async getTimeline() { return rejected.map(([id]) => ({ id: Number(id), timestart: '2030-06-17T06:00:00Z', name: 'Fallback ' + id })); },
+    async getTimeline() { return rejected.map(([id]) => ({ id: Number(id), courseid: 9, timestart: '2030-06-17T06:00:00Z', name: 'Fallback ' + id })); },
     async getAssignments() { return []; },
   };
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-zone-'));
@@ -1381,6 +1388,11 @@ test('native calendar keeps timezone definitions and wall times or admits a time
   assert.equal(events.length, receipt.eventCount);
   const zones = [...result.matchAll(/^BEGIN:VTIMEZONE\r\n([\s\S]*?)^END:VTIMEZONE\r\n/gm)].map(m => m[1]);
   assert.equal(zones.length, 2, 'only used, uniquely defined timezone blocks are included');
+  const scoped = await MoodleClient.prototype.exportCalendarIcs.call(client, path.join(dir, 'course.ics'), {
+    courseId: 5, includeAlarms: false,
+  });
+  assert.equal(scoped.eventCount, cases.length);
+  assert.equal(scoped.skippedUnresolvedCalendarTimes, undefined, 'other courses do not affect warning counts');
   for (const [id, parts] of [[fixed, [ph]], [eastern, [winter, summer]]]) {
     const matched = zones.filter(z => z.split('\r\n').includes('TZID:' + id));
     assert.equal(matched.length, 1, id);
@@ -1406,7 +1418,8 @@ test('calendar CLI reports unresolved native time without mixing JSON and warnin
     const exportCalendarIcs = MoodleClient.prototype.exportCalendarIcs;
     MoodleClient.prototype.exportCalendarIcs = (dest, options) => exportCalendarIcs.call({
       sesskey: 'offline-fixture', baseUrl: 'https://example.invalid',
-      fetchWithAuth: async () => ({ ok: true, text: async () => ${JSON.stringify(fixture)} }),
+      fetchWithAuth: async () => ({ ok: true, text: async () => dest.includes('malformed')
+        ? ${JSON.stringify(fixture.replace('END:VEVENT', 'END:VTODO'))} : ${JSON.stringify(fixture)} }),
       getTimeline: async () => [], getAssignments: async () => [],
     }, dest, options);
     process.argv = [process.execPath, 'bin/vsuee.mjs', 'calendar',
@@ -1420,4 +1433,8 @@ test('calendar CLI reports unresolved native time without mixing JSON and warnin
   const human = runVsueeCliFixture(dir, setup, [path.join(dir, 'human.ics')]);
   assert.equal(human.status, 0, human.stderr);
   assert.match(human.stderr, /Skipped 1 native calendar event/);
+  const malformed = runVsueeCliFixture(dir, setup, [path.join(dir, 'malformed.ics'), '--json']);
+  assert.equal(malformed.status, 0, malformed.stderr);
+  assert.equal(malformed.stderr, '');
+  assert.equal(JSON.parse(malformed.stdout).nativeCalendarMalformed, true);
 });
