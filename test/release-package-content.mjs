@@ -174,6 +174,12 @@ export function verifyPackageTarball(
         throw new Error("Release manifests must have matching package names and versions.");
     }
 
+    const cliTarget = packageManifest.bin?.vsuee;
+    // npm accepts both forms for the package-relative executable path.
+    if (cliTarget !== "./bin/vsuee.mjs" && cliTarget !== "bin/vsuee.mjs") {
+        throw new Error("Release package must map the vsuee command to bin/vsuee.mjs.");
+    }
+
     return files;
 }
 
