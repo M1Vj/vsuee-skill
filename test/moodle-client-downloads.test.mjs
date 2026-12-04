@@ -1193,8 +1193,8 @@ test('native UTC start-only calendar events keep their implicit ends', async () 
 test('native UTC calendar events keep positive event durations', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-duration-'));
   try {
-    const valid = ['PT90M', '+P2DT3H', 'P1W', 'P2D', 'PT45S', 'PT2H15M20S', 'P0DT0H0M1S'];
-    const invalid = ['P', 'PT', 'P1DT', 'PT1M2H', '-PT10M', 'PT0S', 'P1W1D'];
+    const valid = ['PT90M', '+P2DT3H', 'P1W', 'P2D', 'PT45S', 'PT2H15M20S', 'P0DT0H0M1S', 'pt15m'];
+    const invalid = ['P', 'PT', 'P1DT', 'PT1M2H', '-PT10M', 'PT0S', 'P1W1D', 'PT1H2S'];
     const cases = [
       ...valid.map((duration, i) => ({ label: 'valid-' + i, duration, shouldKeepDuration: true })),
       ...invalid.map((duration, i) => ({ label: 'invalid-' + i, duration, shouldKeepDuration: false })),
@@ -1227,7 +1227,7 @@ test('native UTC calendar events keep positive event durations', async () => {
       assert.ok(lines, label);
       assert.ok(lines.includes('DTSTART:20300101T040000Z'), label);
       const actual = lines.filter(line => line.startsWith('DURATION:'));
-      assert.deepEqual(actual, shouldKeepDuration ? ['DURATION:' + duration] : [], label);
+      assert.deepEqual(actual, shouldKeepDuration ? ['DURATION:' + duration.toUpperCase()] : [], label);
       if (shouldKeepDuration) assert.ok(!lines.some(line => line.startsWith('DTEND:')), label);
       if (end) assert.ok(lines.includes('DTEND:' + end), label);
     }
