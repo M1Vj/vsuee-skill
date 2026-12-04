@@ -108,3 +108,44 @@ test('BrowserRunner captureScreenshot takes screenshots with selector, section, 
     try { await fs.unlink(tmpOut); } catch {}
   }
 });
+
+test('BrowserRunner closes browser on setup errors in openInteractiveSession and interactiveLogin', async () => {
+  const runner = new BrowserRunner({ baseUrl: 'https://elearning.vsu.edu.ph' });
+
+  // openInteractiveSession closes browser when page.goto throws
+  let openClosed = false;
+  runner.getPlaywright = async () => ({
+    launch: async () => ({
+      newContext: async () => ({
+        addCookies: async () => {},
+        newPage: async () => ({
+          goto: async () => { throw new Error('navigation failed'); },
+        }),
+      }),
+      close: async () => { openClosed = true; },
+    }),
+  });
+  await assert.rejects(
+    runner.openInteractiveSession({ url: '/my/', headed: false }),
+    /navigation failed/,
+  );
+  assert.equal(openClosed, true);
+
+  // interactiveLogin closes browser in finally when page.goto throws
+  let loginClosed = false;
+  runner.getPlaywright = async () => ({
+    launch: async () => ({
+      newContext: async () => ({
+        newPage: async () => ({
+          goto: async () => { throw new Error('login page unreachable'); },
+        }),
+      }),
+      close: async () => { loginClosed = true; },
+    }),
+  });
+  await assert.rejects(
+    runner.interactiveLogin(),
+    /login page unreachable/,
+  );
+  assert.equal(loginClosed, true);
+});

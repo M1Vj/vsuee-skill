@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { SyncManager, hashData, expandHome } from '../lib/sync-manager.mjs';
 import { MoodleClient } from '../lib/moodle-client.mjs';
 
@@ -1441,4 +1443,225 @@ test('genuinely empty successful course stays empty and HTTP failures still reje
   assert.deepEqual((await client.getCourseContents(10)).sections,[]);
   client.fetchWithAuth = async () => new Response('Unavailable',{status:503});
   await assert.rejects(client.getCourseContents(10),/HTTP 503/);
+});
+
+test('autoDownloadNewMaterials contains traversal course, section, and module names inside destDir', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-sync-contain-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const destDir = path.join(root, 'dl');
+  const sm = new SyncManager({ snapshotsDir: path.join(root, 'snaps') });
+
+  const recordedPaths = [];
+  const mockClient = {
+    downloadResource: async (url, targetPath) => {
+      recordedPaths.push(targetPath);
+      return { savedPath: targetPath, size: 12, skipped: false };
+    },
+  };
+
+  const summary = await sm.autoDownloadNewMaterials(mockClient, {
+    hasChanges: true,
+    changes: {
+      modulesAdded: [
+        {
+          id: 1,
+          type: 'resource',
+          courseId: 9,
+          courseName: '..',
+          sectionNumber: '..',
+          sectionName: '../../etc',
+          name: '../../pwn.pdf',
+          link: 'https://elearning.vsu.edu.ph/r1',
+        },
+      ],
+      modulesUnhidden: [],
+      modulesUpdated: [],
+    },
+  }, destDir);
+
+  assert.equal(summary.downloaded, 1);
+  assert.equal(recordedPaths.length, 1);
+  const rel = path.relative(destDir, recordedPaths[0]);
+  assert.ok(rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel), `Expected ${recordedPaths[0]} inside ${destDir}`);
+});
+
+test('notifySystem passes title and message out-of-band on win32 and darwin without command injection', () => {
+  const sm = new SyncManager();
+  const maliciousTitle = '$(calc.exe)"; whoami; # " & do shell script "id" & "';
+  const maliciousMessage = '`id` $(touch /tmp/pwn) \' " <xml>&';
+
+  // Windows: PowerShell receives constant script and env vars with shell: false
+  let winCall = null;
+  sm.notifySystem(maliciousTitle, maliciousMessage, {
+    platform: 'win32',
+    execFile: (file, args, opts) => { winCall = { file, args, opts }; },
+  });
+  assert.equal(winCall.file, 'powershell');
+  assert.equal(winCall.opts.shell, false);
+  assert.equal(winCall.opts.env.VSUEE_NOTIFY_TITLE, maliciousTitle);
+  assert.equal(winCall.opts.env.VSUEE_NOTIFY_MESSAGE, maliciousMessage);
+  const psScript = winCall.args[winCall.args.indexOf('-Command') + 1];
+  assert.ok(psScript.includes('$env:VSUEE_NOTIFY_TITLE'));
+  assert.ok(psScript.includes('$env:VSUEE_NOTIFY_MESSAGE'));
+  assert.equal(psScript.includes('calc.exe'), false);
+  assert.equal(psScript.includes('touch /tmp/pwn'), false);
+
+  // macOS: osascript receives constant on run argv script and raw argv entries after --
+  let macCall = null;
+  sm.notifySystem(maliciousTitle, maliciousMessage, {
+    platform: 'darwin',
+    execFile: (file, args, opts) => { macCall = { file, args, opts }; },
+  });
+  assert.equal(macCall.file, 'osascript');
+  assert.equal(macCall.opts.shell, false);
+  assert.equal(macCall.args[0], '-e');
+  assert.ok(macCall.args[1].includes('on run argv'));
+  assert.equal(macCall.args[1].includes('do shell script'), false);
+  assert.equal(macCall.args[2], '--');
+  assert.equal(macCall.args[3], maliciousTitle);
+  assert.equal(macCall.args[4], maliciousMessage);
+
+  // Linux: notify-send receives raw args with shell: false
+  let linuxCall = null;
+  sm.notifySystem(maliciousTitle, maliciousMessage, {
+    platform: 'linux',
+    execFile: (file, args, opts) => { linuxCall = { file, args, opts }; },
+  });
+  assert.equal(linuxCall.file, 'notify-send');
+  assert.equal(linuxCall.opts.shell, false);
+  assert.deepEqual(linuxCall.args, [maliciousTitle, maliciousMessage]);
+});
+
+test('sync CLI honors --notify unless --no-notify is passed when changes occur', async (t) => {
+  const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+  const smMod = new URL('../lib/sync-manager.mjs', import.meta.url);
+
+  const runSync = (home, extraArgs) => {
+    const script = `
+      import { SyncManager } from ${JSON.stringify(smMod.href)};
+      const notified = [];
+      SyncManager.prototype.getLatestSnapshot = async () => ({
+        timestamp: '2026-01-01T00:00:00Z', courseCount: 1, totalModules: 0,
+        courses: [{ id: 10, fullname: 'C1', sections: [{ number: 0, name: 'Gen', activities: [] }] }],
+        assignments: [], timeline: [],
+      });
+      SyncManager.prototype.buildSnapshot = async () => ({
+        timestamp: '2026-01-02T00:00:00Z', courseCount: 1, totalModules: 1,
+        courses: [{ id: 10, fullname: 'C1', sections: [{ number: 0, name: 'Gen', activities: [{ id: 1, name: 'New.pdf', type: 'resource' }] }] }],
+        assignments: [], timeline: [],
+      });
+      SyncManager.prototype.notifySystem = (title, message) => {
+        notified.push({ title, message });
+      };
+      process.on('beforeExit', () => {
+        process.stderr.write('NOTIFIED=' + JSON.stringify(notified));
+      });
+      process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(cli))}, 'sync', '--json', ...${JSON.stringify(extraArgs)}];
+      await import(${JSON.stringify(cli.href)});
+    `;
+    const res = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.ifError(res.error);
+    assert.equal(res.status, 0, res.stderr);
+    const match = res.stderr.match(/NOTIFIED=(\[.*\])/);
+    assert.ok(match, `Missing NOTIFIED marker in stderr: ${res.stderr}`);
+    return JSON.parse(match[1]);
+  };
+
+  const home1 = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-sync-notify-1-'));
+  const home2 = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-sync-notify-2-'));
+  const home3 = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-sync-notify-3-'));
+  t.after(() => Promise.all([
+    fs.rm(home1, { recursive: true, force: true }),
+    fs.rm(home2, { recursive: true, force: true }),
+    fs.rm(home3, { recursive: true, force: true }),
+  ]));
+
+  const withNotify = runSync(home1, ['--notify']);
+  assert.equal(withNotify.length, 1);
+  assert.equal(withNotify[0].title, 'VSUEE Course Update');
+
+  const withNoNotify = runSync(home2, ['--notify', '--no-notify']);
+  assert.equal(withNoNotify.length, 0);
+
+  const withoutNotify = runSync(home3, []);
+  assert.equal(withoutNotify.length, 0);
+});
+
+test('daemon install validates --interval, XML-escapes plist fields, and daemon uninstall succeeds without ReferenceError', async (t) => {
+  if (process.platform !== 'darwin') {
+    t.skip('vsuee daemon targets macOS LaunchAgents');
+    return;
+  }
+
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-daemon-test-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const home = path.join(root, 'home');
+  const stubBin = path.join(root, 'stub-bin');
+  await fs.mkdir(home, { recursive: true });
+  await fs.mkdir(stubBin, { recursive: true });
+  const stubLaunchctl = path.join(stubBin, 'launchctl');
+  await fs.writeFile(stubLaunchctl, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+  const cli = fileURLToPath(new URL('../bin/vsuee.mjs', import.meta.url));
+  const baseEnv = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    PATH: `${stubBin}:/tmp/path&with<xml>"quote'chars:${process.env.PATH || ''}`,
+  };
+
+  // 1. Invalid --interval values fail cleanly without writing a plist
+  for (const badArgs of [
+    ['daemon', 'install', '--interval', 'abc'],
+    ['daemon', 'install', '--interval', '0'],
+    ['daemon', 'install', '--interval=-5'],
+    ['daemon', 'install', '--interval', 'Infinity'],
+    ['daemon', 'install', '--interval', '99999999'],
+    ['daemon', 'install', '--interval', '5', '--interval', '10'],
+  ]) {
+    const res = spawnSync(process.execPath, [cli, ...badArgs], {
+      env: baseEnv,
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.equal(res.status, 1, `Expected exit 1 for ${badArgs.join(' ')}`);
+    assert.match(res.stderr, /--interval/);
+  }
+  const plistPath = path.join(home, 'Library', 'LaunchAgents', 'edu.vsu.vsuee-watcher.plist');
+  await assert.rejects(fs.stat(plistPath), { code: 'ENOENT' });
+
+  // 2. Valid daemon install escapes XML metacharacters in plist
+  const weirdDest = path.join(home, 'Files & <Notes> "1" \'2\' dir');
+  const installRes = spawnSync(process.execPath, [cli, 'daemon', 'install', '--interval', '10', '--dest', weirdDest], {
+    env: baseEnv,
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.equal(installRes.status, 0, installRes.stderr);
+  const plistText = await fs.readFile(plistPath, 'utf8');
+  assert.ok(plistText.includes('<integer>600</integer>'));
+  assert.ok(plistText.includes('Files &amp; &lt;Notes&gt; &quot;1&quot; &apos;2&apos; dir'));
+  assert.ok(plistText.includes('/tmp/path&amp;with&lt;xml&gt;&quot;quote&apos;chars'));
+
+  // 3. daemon uninstall removes plist cleanly (no ReferenceError) and is idempotent
+  const uninstall1 = spawnSync(process.execPath, [cli, 'daemon', 'uninstall'], {
+    env: baseEnv,
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.equal(uninstall1.status, 0, uninstall1.stderr);
+  assert.match(uninstall1.stdout, /Daemon plist removed/);
+  await assert.rejects(fs.stat(plistPath), { code: 'ENOENT' });
+
+  const uninstall2 = spawnSync(process.execPath, [cli, 'daemon', 'uninstall'], {
+    env: baseEnv,
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.equal(uninstall2.status, 0, uninstall2.stderr);
+  assert.match(uninstall2.stdout, /Daemon was not installed/);
 });

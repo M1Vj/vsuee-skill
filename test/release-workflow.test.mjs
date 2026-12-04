@@ -131,6 +131,29 @@ test("publish workflow accepts canonical release tags only", () => {
     );
 });
 
+test("ci and feature workflows declare explicit read-only contents permissions and disable checkout credentials", () => {
+    for (const workflowPath of ["ci.yml", "feature.yml"]) {
+        const workflow = readFileSync(
+            new URL(`../.github/workflows/${workflowPath}`, import.meta.url),
+            "utf8",
+        );
+        assert.match(
+            workflow,
+            /^permissions:\r?\n  contents: read$/m,
+            `${workflowPath} must declare top-level read-only contents permissions`,
+        );
+        const checkouts = [...workflow.matchAll(/uses:\s*actions\/checkout@[^\n]+\n([\s\S]*?)(?=\n\s*- name:|\n\s*[a-zA-Z0-9_-]+:\s*$|$)/g)];
+        assert.ok(checkouts.length > 0, `${workflowPath} must have checkout steps`);
+        for (const match of checkouts) {
+            assert.match(
+                match[1],
+                /persist-credentials:\s*false/,
+                `${workflowPath} checkout step must set persist-credentials: false`,
+            );
+        }
+    }
+});
+
 test("release workflows pin third-party actions to immutable commits", () => {
     for (const workflowPath of ["feature.yml", "publish.yml"]) {
         const workflow = readFileSync(

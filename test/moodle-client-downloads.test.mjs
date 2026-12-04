@@ -15,6 +15,9 @@ import {
   foldIcsLine,
   generateIcsCalendar,
   ProgressIndicator,
+  sanitizePathSegment,
+  resolveContainedPath,
+  parseContentDispositionFilename,
 } from '../lib/moodle-client.mjs';
 
 test('getExtensionFromMimeType returns correct extensions including media', () => {
@@ -1455,4 +1458,284 @@ test('calendar CLI reports unresolved native time without mixing JSON and warnin
   assert.equal(malformed.status, 0, malformed.stderr);
   assert.equal(malformed.stderr, '');
   assert.equal(JSON.parse(malformed.stdout).nativeCalendarMalformed, true);
+});
+
+test('sanitizePathSegment and resolveContainedPath neutralize traversal and unsafe characters', () => {
+  assert.equal(sanitizePathSegment('Lecture 1.pdf'), 'Lecture 1.pdf');
+  assert.equal(sanitizePathSegment('..', 'fallback'), 'fallback');
+  assert.equal(sanitizePathSegment('.', 'fallback'), 'fallback');
+  assert.equal(sanitizePathSegment('...', 'fallback'), 'fallback');
+  assert.equal(sanitizePathSegment('   ', 'fallback'), 'fallback');
+  assert.equal(sanitizePathSegment('.. ', 'fallback'), 'fallback');
+  assert.equal(sanitizePathSegment('report.pdf... '), 'report.pdf');
+  assert.equal(sanitizePathSegment('a\x00b\x1fc\x7fd.pdf'), 'abcd.pdf');
+  assert.equal(sanitizePathSegment('../../etc/passwd'), '.._.._etc_passwd');
+  assert.equal(sanitizePathSegment('a/b\\c:d*e?f"g<h>i|j'), 'a_b_c_d_e_f_g_h_i_j');
+  assert.equal(sanitizePathSegment('..', '..'), 'item');
+
+  const base = path.join(os.tmpdir(), 'vsuee-containment-base');
+  assert.equal(resolveContainedPath(base, 'sub', 'file.pdf'), path.resolve(base, 'sub', 'file.pdf'));
+  assert.throws(() => resolveContainedPath(base, '..'), /Refusing path outside target directory/);
+  assert.throws(() => resolveContainedPath(base, '../outside.txt'), /Refusing path outside target directory/);
+  assert.throws(() => resolveContainedPath(base, '../vsuee-containment-base-sibling/file.txt'), /Refusing path outside target directory/);
+  assert.throws(() => resolveContainedPath(base, path.resolve(os.tmpdir(), 'escape.txt')), /Refusing path outside target directory/);
+});
+
+test('parseContentDispositionFilename decodes RFC 5987 and survives literal percent signs without URIError', () => {
+  assert.equal(
+    parseContentDispositionFilename('attachment; filename="100%_Review.pdf"'),
+    '100%_Review.pdf',
+  );
+  assert.equal(
+    parseContentDispositionFilename('attachment; filename="fallback.pdf"; filename*=UTF-8\'\'100%25_R%C3%A9sum%C3%A9.pdf'),
+    '100%_Résumé.pdf',
+  );
+  assert.equal(
+    parseContentDispositionFilename("attachment; filename*=utf-8'en'100%_Malformed.pdf"),
+    '100%_Malformed.pdf',
+  );
+  assert.equal(
+    parseContentDispositionFilename('inline; filename=notes%20final.txt'),
+    'notes final.txt',
+  );
+  assert.equal(parseContentDispositionFilename(''), '');
+});
+
+test('downloadResource contains folder scraping, Content-Disposition traversal, literal %, and caps folder depth', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-dl-traversal-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const destDir = path.join(root, 'downloads');
+  const client = new MoodleClient({ baseUrl: 'https://elearning.vsu.edu.ph' });
+  const origFetch = globalThis.fetch;
+
+  const makeStream = (text) => new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.from(text));
+      controller.close();
+    },
+  });
+
+  try {
+    // 1. Folder HTML with traversal filenames (../../pwn.txt, .., .)
+    globalThis.fetch = async (url) => {
+      if (url.includes('/mod/folder/view.php?id=10')) {
+        return {
+          ok: true,
+          status: 200,
+          url,
+          headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+          text: async () => `
+            <span class="fp-filename"><a href="https://elearning.vsu.edu.ph/pluginfile.php/1/a.txt">../../pwn.txt</a></span>
+            <span class="fp-filename"><a href="https://elearning.vsu.edu.ph/pluginfile.php/2/b.txt">..</a></span>
+            <span class="fp-filename"><a href="https://elearning.vsu.edu.ph/pluginfile.php/3/c.txt">.</a></span>
+          `,
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        url,
+        headers: new Headers({
+          'content-type': 'text/plain',
+          'content-disposition': 'attachment; filename="100%_Review.pdf"',
+          'content-length': '7',
+        }),
+        body: makeStream('payload'),
+      };
+    };
+
+    const folderRes = await client.downloadResource(
+      'https://elearning.vsu.edu.ph/mod/folder/view.php?id=10',
+      destDir,
+    );
+    assert.equal(folderRes.isFolder, true);
+    assert.equal(folderRes.fileCount, 3);
+    // Nothing escaped above destDir into root
+    assert.deepEqual(await fs.readdir(root), ['downloads']);
+
+    // 2. Content-Disposition with literal % and traversal filenames
+    const cdDir = path.join(root, 'cd');
+    globalThis.fetch = async (url) => ({
+      ok: true,
+      status: 200,
+      url,
+      headers: new Headers({
+        'content-type': 'application/pdf',
+        'content-disposition': url.includes('pct')
+          ? 'attachment; filename="100%_Review.pdf"'
+          : url.includes('dotdot')
+            ? 'attachment; filename=".."'
+            : 'attachment; filename="../../escape.pdf"',
+        'content-length': '7',
+      }),
+      body: makeStream('pdfdata'),
+    });
+
+    const pctRes = await client.downloadResource('https://elearning.vsu.edu.ph/pluginfile.php/pct', cdDir, { isDir: true });
+    assert.equal(path.basename(pctRes.savedPath), '100%_Review.pdf');
+    assert.equal(path.dirname(pctRes.savedPath), cdDir);
+
+    const dotdotRes = await client.downloadResource('https://elearning.vsu.edu.ph/pluginfile.php/dotdot', cdDir, { isDir: true, defaultName: 'safe_default' });
+    assert.equal(path.dirname(dotdotRes.savedPath), cdDir);
+    assert.equal(path.basename(dotdotRes.savedPath), 'safe_default.pdf');
+
+    const escRes = await client.downloadResource('https://elearning.vsu.edu.ph/pluginfile.php/esc', cdDir, { isDir: true });
+    assert.equal(path.dirname(escRes.savedPath), cdDir);
+    assert.equal(await fs.stat(path.join(root, 'escape.pdf')).catch(() => null), null);
+
+    // 3. Infinite / deeply nested folder HTML triggers recursion depth cap
+    let depthCalls = 0;
+    globalThis.fetch = async (url) => {
+      depthCalls++;
+      return {
+        ok: true,
+        status: 200,
+        url,
+        headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+        text: async () => `<span class="fp-filename"><a href="https://elearning.vsu.edu.ph/pluginfile.php/${depthCalls}/nested">sub_${depthCalls}</a></span>`,
+      };
+    };
+    await assert.rejects(
+      client.downloadResource('https://elearning.vsu.edu.ph/mod/folder/view.php?id=loop', path.join(root, 'loop'), { maxFolderDepth: 3 }),
+      /Maximum folder recursion depth \(3\) exceeded/,
+    );
+    assert.equal(depthCalls, 4);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('downloadAssignmentAttachments, downloadAssignmentRubrics, and downloadCourseMaterials contain malicious names', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-assign-contain-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const targetDir = path.join(root, 'target');
+  const client = new MoodleClient({ baseUrl: 'https://elearning.vsu.edu.ph' });
+
+  client.getAssignmentDetails = async () => ({
+    id: 55,
+    title: '..',
+    url: 'https://elearning.vsu.edu.ph/mod/assign/view.php?id=55',
+    dueDate: 'Tomorrow',
+    status: 'Pending',
+    attachments: [
+      { name: '../../escape.pdf', url: 'https://elearning.vsu.edu.ph/pluginfile.php/1/a.pdf' },
+      { name: '..', url: 'https://elearning.vsu.edu.ph/pluginfile.php/2/b.pdf' },
+    ],
+    rubricAttachments: [
+      { name: '../../rubric.pdf', url: 'https://elearning.vsu.edu.ph/pluginfile.php/3/r.pdf' },
+    ],
+    rubric: null,
+  });
+
+  const recordedDests = [];
+  client.downloadResource = async (url, dest) => {
+    recordedDests.push(dest);
+    return { savedPath: dest, size: 10, skipped: false };
+  };
+
+  await client.downloadAssignmentAttachments(55, targetDir);
+  assert.equal(recordedDests.length, 2);
+  for (const d of recordedDests) {
+    const rel = path.relative(targetDir, d);
+    assert.ok(rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel), `Expected ${d} inside ${targetDir}`);
+  }
+
+  recordedDests.length = 0;
+  await client.downloadAssignmentRubrics(55, targetDir);
+  assert.equal(recordedDests.length, 1);
+  assert.equal(path.resolve(recordedDests[0]), path.resolve(targetDir));
+
+  client.getCourseContents = async () => ({
+    title: '..',
+    sections: [
+      {
+        number: '..',
+        name: '../../sec',
+        activities: [
+          { id: 1, type: 'resource', name: '../../evil.pdf', link: 'https://elearning.vsu.edu.ph/r1' },
+          { id: 2, type: 'assign', name: '..', link: 'https://elearning.vsu.edu.ph/a2' },
+        ],
+      },
+    ],
+  });
+  const courseDests = [];
+  client.downloadResource = async (url, dest) => {
+    courseDests.push(dest);
+    return { savedPath: dest, size: 10, skipped: false };
+  };
+  client.downloadAssignmentAttachments = async (id, dest) => {
+    courseDests.push(dest);
+    return { id, files: [] };
+  };
+  await client.downloadCourseMaterials(12, targetDir, { includeAssignments: true });
+  assert.equal(courseDests.length, 2);
+  for (const d of courseDests) {
+    const rel = path.relative(targetDir, d);
+    assert.ok(rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel), `Expected ${d} inside ${targetDir}`);
+  }
+});
+
+test('submitAssignment escapes onlineText HTML, isolates submissions.log with 0600, and rejects cross-origin formAction', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-submit-hardening-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const configDir = path.join(dir, 'isolated-config');
+  const client = new MoodleClient({
+    baseUrl: 'https://elearning.vsu.edu.ph',
+    sessionFile: path.join(configDir, 'session.json'),
+  });
+  client.sessionCookie = 'synthetic-cookie';
+
+  // 1. Cross-origin form action is rejected before POST
+  let postCount = 0;
+  client.fetchWithAuth = async (url, options = {}) => {
+    if (options.method === 'POST') postCount++;
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '<form action="https://evil.example/mod/assign/view.php"><input name="sesskey" value="abc123" /></form>',
+    };
+  };
+  await assert.rejects(
+    client.submitAssignment(42, { onlineText: 'hello' }),
+    /Refusing to submit assignment form to cross-origin URL/,
+  );
+  assert.equal(postCount, 0);
+
+  // 2. Same-origin submission escapes HTML in onlineText and logs inside isolated configDir
+  let capturedBody = null;
+  client.fetchWithAuth = async (url, options = {}) => {
+    if (options.method === 'POST') {
+      capturedBody = options.body;
+      return { ok: true, status: 200, text: async () => 'ok' };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '<form action="/mod/assign/view.php"><input name="sesskey" value="abc123" /></form>',
+    };
+  };
+  client.getAssignmentDetails = async () => ({
+    id: 42,
+    title: 'Lab 1',
+    course: 'CS 101',
+    status: 'Draft (not submitted)',
+    submittedFiles: [],
+  });
+
+  const res = await client.submitAssignment(42, {
+    onlineText: '<script>alert("a & b")</script>\nLine 2',
+  });
+  assert.equal(res.success, true);
+  assert.equal(
+    capturedBody.get('onlinetext_editor[text]'),
+    '<p>&lt;script&gt;alert("a &amp; b")&lt;/script&gt;<br />Line 2</p>',
+  );
+
+  const logPath = path.join(configDir, 'submissions.log');
+  const logText = await fs.readFile(logPath, 'utf8');
+  assert.match(logText, /ASSIGN_ID=42 MODE=draft/);
+  if (process.platform !== 'win32') {
+    assert.equal((await fs.stat(configDir)).mode & 0o777, 0o700);
+    assert.equal((await fs.stat(logPath)).mode & 0o777, 0o600);
+  }
 });
