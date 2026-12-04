@@ -7,8 +7,19 @@ export function getScriptName(importMetaUrl) {
     return path.basename(scriptPath);
 }
 
-export function getNpmCli() {
-    return process.platform === "win32" ? "npm.cmd" : "npm";
+export function getNpmInvocation(args, {
+    platform = process.platform,
+    npmExecPath = process.env.npm_execpath,
+    nodeExecPath = process.execPath,
+} = {}) {
+    if (platform !== "win32") return { command: "npm", args };
+
+    // npm run provides the real JS entry point, so paths stay separate arguments.
+    if (!npmExecPath || !path.win32.isAbsolute(npmExecPath)
+        || path.win32.basename(npmExecPath).toLowerCase() !== "npm-cli.js") {
+        throw new Error("Run Windows release staging through npm run workflow:stage-release.");
+    }
+    return { command: nodeExecPath, args: [npmExecPath, ...args] };
 }
 
 export function resolveProjectPath(inputPath, { allowProjectRoot = false } = {}) {
