@@ -1127,6 +1127,8 @@ test('native UTC start-only calendar events keep their implicit ends', async () 
         'REPEAT:1', 'DURATION:PT1M', 'END:VALARM',
       ]],
       ['103', '20300228T000000Z', ':', []],
+      ['106', '20300303T010000Z', ':', []],
+      ['105', '20300302T000000Z', ';X-LABEL="Course: one":', []],
       ['104', '20300301T000000Z', ':', [
         'BEGIN:VAL', ' ARM', 'ACTION:DISPLAY', 'DESCRIPTION:Folded fixture', 'TRIGGER:-PT1M',
         'REPEAT:1', 'DURATION:PT1M', 'END:VALARM',
@@ -1138,8 +1140,11 @@ test('native UTC start-only calendar events keep their implicit ends', async () 
     ];
     const calendar = [
       'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Offline test//EN',
-      ...startOnlyFixtures.flatMap(([id, start, separator, extra]) =>
-        event(id, 'DTSTART' + separator + start, extra)),
+      ...startOnlyFixtures.flatMap(([id, start, separator, extra]) => {
+        const lines = event(id, 'DTSTART' + separator + start, extra);
+        if (id === '106') lines.splice(0, 1, 'begin:v', ' event');
+        return lines;
+      }),
       ...event('202', 'DTSTART:20301213T040000Z', ['DTEND:20301213T060000Z']),
       'END:VCALENDAR', '',
     ].join('\r\n');
@@ -1161,10 +1166,10 @@ test('native UTC start-only calendar events keep their implicit ends', async () 
     };
     const dest = path.join(dir, 'fake.ics');
     const { eventCount } = await MoodleClient.prototype.exportCalendarIcs.call(client, dest, { includeAlarms: false });
-    assert.equal(eventCount, 6);
+    assert.equal(eventCount, 8);
     const ics = await fs.readFile(dest, 'utf8');
     const events = [...ics.matchAll(/^BEGIN:VEVENT\r\n([\s\S]*?)^END:VEVENT\r\n/gm)].map(m => m[1]);
-    assert.equal(events.length, 6);
+    assert.equal(events.length, 8);
     const row = (uid) => {
       const matching = events.find(e => e.split('\r\n').includes('UID:' + uid));
       assert.ok(matching, uid);
