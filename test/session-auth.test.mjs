@@ -815,9 +815,9 @@ test('login rejects cross-origin redirects without forwarding MoodleSession', as
 
 test('CLI credentials set and session save-credentials support flags and positional args, and unknown subcommands exit 1', async (t) => {
   const cli = fileURLToPath(new URL('../bin/vsuee.mjs', import.meta.url));
-  const runCli = (home, args) => {
+  const runCli = (home, args, extraEnv = {}) => {
     const result = spawnSync(process.execPath, [cli, ...args], {
-      env: { ...process.env, HOME: home, USERPROFILE: home },
+      env: { ...process.env, HOME: home, USERPROFILE: home, ...extraEnv },
       encoding: 'utf8',
       timeout: 10_000,
     });
@@ -825,15 +825,19 @@ test('CLI credentials set and session save-credentials support flags and positio
     return result;
   };
 
-  for (const [args, expectedUser, expectedPass] of [
-    [['credentials', 'set', '--user', 'alice', '--pass', 'secret-one'], 'alice', 'secret-one'],
-    [['credentials', 'set', 'alice-pos', 'secret-two'], 'alice-pos', 'secret-two'],
-    [['session', 'save-credentials', '--user', 'bob', '--pass', 'secret-three'], 'bob', 'secret-three'],
-    [['session', 'save-credentials', 'bob-pos', 'secret-four'], 'bob-pos', 'secret-four'],
+  for (const [args, expectedUser, expectedPass, extraEnv] of [
+    [['credentials', 'set', '--user', 'alice', '--pass', 'secret-one'], 'alice', 'secret-one', {}],
+    [['credentials', 'set', 'alice-pos', 'secret-two'], 'alice-pos', 'secret-two', {}],
+    [['credentials', 'set', 'alice-mix1', '--pass', 'secret-five'], 'alice-mix1', 'secret-five', { VSUEE_USERNAME: 'decoy-user' }],
+    [['credentials', 'set', '--user', 'alice-mix2', 'secret-six'], 'alice-mix2', 'secret-six', { VSUEE_PASSWORD: 'decoy-password' }],
+    [['session', 'save-credentials', '--user', 'bob', '--pass', 'secret-three'], 'bob', 'secret-three', {}],
+    [['session', 'save-credentials', 'bob-pos', 'secret-four'], 'bob-pos', 'secret-four', {}],
+    [['session', 'save-credentials', 'bob-mix1', '--pass', 'secret-seven'], 'bob-mix1', 'secret-seven', { VSUEE_USERNAME: 'decoy-user' }],
+    [['session', 'save-credentials', '--user', 'bob-mix2', 'secret-eight'], 'bob-mix2', 'secret-eight', { VSUEE_PASSWORD: 'decoy-password' }],
   ]) {
     const home = createTestDirectory(t);
     const configDir = path.join(home, '.config', 'vsuee');
-    const res = runCli(home, args);
+    const res = runCli(home, args, extraEnv);
     assert.equal(res.status, 0, res.stderr);
     const saved = JSON.parse(await fs.readFile(path.join(configDir, 'session.json'), 'utf8'));
     assert.equal(saved.auth.username, expectedUser);

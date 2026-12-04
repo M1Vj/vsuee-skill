@@ -1521,7 +1521,7 @@ test('notifySystem passes title and message out-of-band on win32 and darwin with
   assert.equal(macCall.args[3], maliciousTitle);
   assert.equal(macCall.args[4], maliciousMessage);
 
-  // Linux: notify-send receives raw args with shell: false
+  // Linux: notify-send receives raw args after -- with shell: false
   let linuxCall = null;
   sm.notifySystem(maliciousTitle, maliciousMessage, {
     platform: 'linux',
@@ -1529,7 +1529,7 @@ test('notifySystem passes title and message out-of-band on win32 and darwin with
   });
   assert.equal(linuxCall.file, 'notify-send');
   assert.equal(linuxCall.opts.shell, false);
-  assert.deepEqual(linuxCall.args, [maliciousTitle, maliciousMessage]);
+  assert.deepEqual(linuxCall.args, ['--', maliciousTitle, maliciousMessage]);
 });
 
 test('sync CLI honors --notify unless --no-notify is passed when changes occur', async (t) => {

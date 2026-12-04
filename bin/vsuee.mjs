@@ -384,8 +384,12 @@ async function main() {
           await client.saveSession();
           console.log(`Auto-relogin is now ${client.autoRelogin ? 'ENABLED' : 'DISABLED'}.`);
         } else if (sub === 'save-credentials') {
-          let username = getArg('--user') || getPositionalArg(2) || process.env.VSUEE_USERNAME;
-          let password = getArg('--pass') || getPositionalArg(3) || process.env.VSUEE_PASSWORD;
+          const userFlag = getArg('--user');
+          const passFlag = getArg('--pass');
+          const positionalCreds = positionalArgs.slice(2);
+          let posIdx = 0;
+          let username = userFlag || positionalCreds[posIdx++] || process.env.VSUEE_USERNAME;
+          let password = passFlag || positionalCreds[posIdx++] || process.env.VSUEE_PASSWORD;
           if (!username) {
             username = await promptText('VSU eLearning Username/Student ID: ');
           }
@@ -415,8 +419,12 @@ async function main() {
           (statusArgs.length === 1 || (statusArgs.length === 2 && statusArgs[1] === 'status'));
         const sub = statusOnly ? 'status' : args[1] || 'status';
         if (sub === 'set' || sub === 'save') {
-          let username = getArg('--user') || getPositionalArg(2) || process.env.VSUEE_USERNAME;
-          let password = getArg('--pass') || getPositionalArg(3) || process.env.VSUEE_PASSWORD;
+          const userFlag = getArg('--user');
+          const passFlag = getArg('--pass');
+          const positionalCreds = positionalArgs.slice(2);
+          let posIdx = 0;
+          let username = userFlag || positionalCreds[posIdx++] || process.env.VSUEE_USERNAME;
+          let password = passFlag || positionalCreds[posIdx++] || process.env.VSUEE_PASSWORD;
           if (!username) {
             username = await promptText('VSU eLearning Username/Student ID: ');
           }
