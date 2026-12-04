@@ -576,6 +576,26 @@ test('extractCookieFromResponse skips deleted cookies and prefix-contaminated na
     },
   };
   assert.equal(client.extractCookieFromResponse(combinedHeaderRes), 'real_combined_456');
+
+  // PHP hyphenated Expires + Max-Age=0 in combined header, negative Max-Age, and valid-then-deleted must return null
+  const phpDeletedCombined = {
+    headers: {
+      get: (name) => name.toLowerCase() === 'set-cookie'
+        ? 'MoodleSession=stale_token; expires=Thu, 01-Jan-1970 00:00:01 GMT; Max-Age=0; path=/'
+        : null,
+    },
+  };
+  assert.equal(client.extractCookieFromResponse(phpDeletedCombined), null);
+
+  const validThenDeleted = {
+    headers: {
+      getSetCookie: () => [
+        'MoodleSession=old_valid_token; Path=/',
+        'MoodleSession=old_valid_token; Max-Age=-1; Path=/',
+      ],
+    },
+  };
+  assert.equal(client.extractCookieFromResponse(validThenDeleted), null);
 });
 
 test('callAjax recovers from stale sesskey / 303 relogin / invalidsesskey and deduplicates concurrent autoLogin', async (t) => {
@@ -826,4 +846,60 @@ test('submitAssignment rejects HTTP 200 Moodle HTML errors, unverified status, a
     client.submitAssignment(101, { onlineText: 'hi', final: true }),
     /Failed to load final submission confirmation/,
   );
+
+  // 4. --final returning HTTP 200 on confirm POST while post-check still shows Draft must reject
+  client.fetchWithAuth = async (url, opts = {}) => {
+    if (url.includes('action=submit')) {
+      return { ok: true, status: 200, text: async () => '<form action="savesubmit"><input name="confirm" value="1" /></form>' };
+    }
+    if (opts.method === 'POST') return { ok: true, status: 200, text: async () => '<html><body>ok</body></html>' };
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '<form action="/mod/assign/view.php"><input name="sesskey" value="k1" /></form>',
+    };
+  };
+  client.getAssignmentDetails = async () => ({
+    id: 101,
+    title: 'Lab 1',
+    course: 'CS 101',
+    status: 'Draft (not submitted)',
+    isSubmitted: true,
+    submittedFiles: [],
+    onlineText: 'hi',
+  });
+  await assert.rejects(
+    client.submitAssignment(101, { onlineText: 'hi', final: true }),
+    /finalization for grading did not complete/,
+  );
+
+  // 5. Hidden alert-danger template with &times; button and instructor #intro warning do NOT false-reject valid submission
+  client.fetchWithAuth = async (url, opts = {}) => {
+    if (opts.method === 'POST') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => `
+          <div id="intro"><div class="alert alert-danger">No late submissions!</div><p>Topic: invalidsesskey</p></div>
+          <div class="alert alert-danger d-none"><button class="close">&times;</button></div>
+        `,
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '<form action="/mod/assign/view.php"><input name="sesskey" value="k1" /></form>',
+    };
+  };
+  client.getAssignmentDetails = async () => ({
+    id: 101,
+    title: 'Lab 1',
+    course: 'CS 101',
+    status: 'Submitted for grading',
+    isSubmitted: true,
+    submittedFiles: [],
+    onlineText: 'hi',
+  });
+  const validRes = await client.submitAssignment(101, { onlineText: 'hi', final: false });
+  assert.equal(validRes.success, true);
 });

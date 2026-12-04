@@ -175,9 +175,9 @@ test('BrowserRunner sets httpOnly host-bound cookie and interactiveLogin waits f
   assert.equal(addedCookies[0].url, 'https://custom.vsu.edu.ph');
   assert.equal('domain' in addedCookies[0], false);
 
-  // interactiveLogin must NOT capture pre-auth cookie while user visits external IdP / SSO page
+  // interactiveLogin must NOT capture pre-auth cookie while on /login/ (even with ?wantsurl=.../my/) or external IdP
   const urls = [
-    'https://custom.vsu.edu.ph/login/index.php',
+    'https://custom.vsu.edu.ph/login/index.php?wantsurl=https://custom.vsu.edu.ph/my/',
     'https://sso.vsu.edu.ph/oauth/authorize',
     'https://custom.vsu.edu.ph/my/',
   ];

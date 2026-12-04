@@ -1680,6 +1680,10 @@ test('SyncManager rejects non-numeric courseId and sync aborts in-flight fetches
       () => sm.diffSnapshots({ courses: [], assignments: [], timeline: [] }, { courses: [], assignments: [], timeline: [] }, { courseId: badId }),
       /Invalid course ID/,
     );
+    assert.throws(
+      () => sm.diffSnapshots(null, { courses: [], assignments: [], timeline: [] }, { courseId: badId }),
+      /Invalid course ID/,
+    );
   }
 
   // Verify `vsuee sync` wires AbortController signal to MoodleClient and aborts on SIGINT
@@ -1696,7 +1700,7 @@ test('SyncManager rejects non-numeric courseId and sync aborts in-flight fetches
       return new Promise((_, reject) => {
         if (opts.signal.aborted) return reject(new Error('ABORTED_IMMEDIATELY'));
         const guard = setTimeout(() => reject(new Error('SIGINT_TIMEOUT')), 2000);
-        const trigger = setTimeout(() => process.kill(process.pid, 'SIGINT'), 20);
+        const trigger = setTimeout(() => process.emit('SIGINT'), 20);
         opts.signal.addEventListener('abort', () => {
           clearTimeout(guard);
           clearTimeout(trigger);

@@ -1833,13 +1833,14 @@ test('downloadImagesFromTarget --section extracts images past nested divs and de
         text: async () => `
           <ul>
             <li id="section-1">
-              <div class="left side"></div>
+              <div id="section-1-header" class="left side"></div>
               <div class="content"><img src="https://elearning.vsu.edu.ph/pluginfile.php/1/img.png?a=1&amp;b=2" /></div>
             </li>
             <li id="section-2">
               <div class="content"><img src="https://elearning.vsu.edu.ph/pluginfile.php/2/other.png" /></div>
             </li>
           </ul>
+          <footer id="page-footer"><img src="https://elearning.vsu.edu.ph/pluginfile.php/9/footer.png" /></footer>
         `,
       };
     }
@@ -1856,21 +1857,26 @@ test('downloadImagesFromTarget --section extracts images past nested divs and de
   const result = await client.downloadImagesFromTarget('course 10', dir, { section: '1' });
   assert.equal(result.totalFound, 1);
   assert.ok(requestedUrls.includes('https://elearning.vsu.edu.ph/pluginfile.php/1/img.png?a=1&b=2'));
-  assert.ok(!requestedUrls.some(u => u.includes('other.png')));
+  assert.ok(!requestedUrls.some(u => u.includes('other.png') || u.includes('footer.png')));
+
+  // Missing section returns 0 images instead of scraping the entire course
+  const missingResult = await client.downloadImagesFromTarget('course 10', dir, { section: '99' });
+  assert.equal(missingResult.totalFound, 0);
 });
 
 test('iCalendar export preserves native \\n escapes without double-escaping and strips CRLF from UID/URL', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-ics-escape-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
 
-  // 1. generateIcsCalendar strips CRLF from UID and URL
+  // 1. generateIcsCalendar strips CRLF from UID/URL and escapes bare CR in SUMMARY
   const ics = generateIcsCalendar([{
     uid: 'uid-1\r\nSUMMARY:INJECTED',
-    summary: 'Safe Title',
+    summary: 'Safe Title\rSUMMARY:INJECTED2',
     dtstart: '20260918T090000Z',
     url: 'https://elearning.vsu.edu.ph/mod/assign/view.php?id=1\r\nATTACH:https://evil.example',
   }], { includeAlarms: false });
   assert.doesNotMatch(ics, /\r\nSUMMARY:INJECTED/);
+  assert.doesNotMatch(ics, /\rSUMMARY:INJECTED2/);
   assert.doesNotMatch(ics, /\r\nATTACH:https:\/\/evil\.example/);
 
   // 2. Native Moodle calendar export does not double-escape \n or \\
