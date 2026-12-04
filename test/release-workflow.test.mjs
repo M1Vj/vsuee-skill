@@ -61,7 +61,9 @@ function createTar(entries) {
     return Buffer.concat(blocks);
 }
 
-function createCanonicalEntries() {
+function createCanonicalEntries(
+    packageFields = { bin: { vsuee: "./bin/vsuee.mjs" } },
+) {
     return EXPECTED_PACKAGE_FILES.map((name) => {
         if (name === "package/package.json" || name === "package/plugin.json") {
             return {
@@ -69,6 +71,7 @@ function createCanonicalEntries() {
                 payload: Buffer.from(JSON.stringify({
                     name: "vsuee-skill",
                     version: "1.0.1",
+                    ...(name === "package/package.json" ? packageFields : {}),
                 })),
             };
         }
@@ -255,6 +258,31 @@ test("tarball copy rejects existing and dangling destination symlinks", (t) => {
 test("package verifier accepts exactly the expected regular files", () => {
     const tarball = createTar(createCanonicalEntries());
     assert.deepEqual(verifyPackageTarball(tarball), EXPECTED_PACKAGE_FILES);
+});
+
+test("package verifier accepts either spelling of the npm CLI target", () => {
+    for (const vsuee of ["./bin/vsuee.mjs", "bin/vsuee.mjs"]) {
+        const tarball = createTar(createCanonicalEntries({ bin: { vsuee } }));
+        assert.deepEqual(verifyPackageTarball(tarball), EXPECTED_PACKAGE_FILES);
+    }
+});
+
+test("package verifier rejects missing, misnamed, and misdirected npm commands", () => {
+    for (const packageFields of [
+        {},
+        { bin: null },
+        { bin: "./bin/vsuee.mjs" },
+        { bin: { "another-command": "./bin/vsuee.mjs" } },
+        { bin: { vsuee: "./lib/moodle-client.mjs" } },
+        { bin: { vsuee: "./bin/not-in-package.mjs" } },
+    ]) {
+        const tarball = createTar(createCanonicalEntries(packageFields));
+        assert.throws(
+            () => verifyPackageTarball(tarball),
+            /must map the vsuee command to bin\/vsuee\.mjs/,
+            JSON.stringify(packageFields),
+        );
+    }
 });
 
 test("package verifier rejects extra links", () => {
