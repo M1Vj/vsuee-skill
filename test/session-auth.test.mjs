@@ -911,3 +911,71 @@ test('CLI --text, -t, -o are parsed as value flags and --json commands emit pure
     assert.equal(parsed.onlineText, 'My answer text');
   }
 });
+
+test('saveSession writes atomically without corrupting session.json under concurrent writes or following symlinks', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-atomic-sess-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const sessionFile = path.join(dir, 'session.json');
+  const decoyTarget = path.join(dir, 'decoy.txt');
+  await fs.writeFile(decoyTarget, 'DO_NOT_OVERWRITE', 'utf8');
+  if (process.platform !== 'win32') {
+    await fs.symlink(decoyTarget, sessionFile);
+  }
+
+  const client = new MoodleClient({ sessionFile });
+  client.sessionCookie = 'cookie-a';
+  client.sesskey = 'key-a';
+
+  await Promise.all(Array.from({ length: 12 }, (_, i) => {
+    client.sessionCookie = `cookie-${i}`;
+    client.sesskey = `key-${i}`;
+    return client.saveSession();
+  }));
+
+  const parsed = JSON.parse(await fs.readFile(sessionFile, 'utf8'));
+  assert.match(parsed.sessionCookie, /^cookie-\d+$/);
+  assert.equal(await fs.readFile(decoyTarget, 'utf8'), 'DO_NOT_OVERWRITE');
+  if (process.platform !== 'win32') {
+    const stat = await fs.lstat(sessionFile);
+    assert.equal(stat.isSymbolicLink(), false);
+    assert.equal(stat.mode & 0o777, 0o600);
+  }
+});
+
+test('calendar and screenshot CLI commands honor -o shorthand flag', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-short-o-'));
+  t.after(() => fs.rm(home, { recursive: true, force: true }));
+  const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url).href;
+  const browserUrl = new URL('../lib/browser-runner.mjs', import.meta.url).href;
+  const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url).href;
+
+  const calOut = path.join(home, 'custom.ics');
+  const shotOut = path.join(home, 'custom.png');
+  const runMock = (argv) => {
+    const script = `
+      import { MoodleClient } from ${JSON.stringify(clientUrl)};
+      import { BrowserRunner } from ${JSON.stringify(browserUrl)};
+      MoodleClient.prototype.init = async () => {};
+      MoodleClient.prototype.checkStatus = async () => ({ authenticated: true, user: { fullname: 'Test' }, sesskey: 'k' });
+      MoodleClient.prototype.exportCalendarIcs = async (dest) => ({ path: dest, count: 0 });
+      BrowserRunner.prototype.captureScreenshot = async (target, out) => ({ target, path: out });
+      process.argv = [process.execPath, 'vsuee', ...${JSON.stringify(argv)}];
+      await import(${JSON.stringify(cliUrl)});
+    `;
+    const res = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.ifError(res.error);
+    return res;
+  };
+
+  const calRes = runMock(['calendar', '-o', calOut, '--json']);
+  assert.equal(calRes.status, 0, calRes.stderr);
+  assert.equal(JSON.parse(calRes.stdout).path, calOut);
+
+  const shotRes = runMock(['screenshot', 'course', '1610', '-o', shotOut, '--json']);
+  assert.equal(shotRes.status, 0, shotRes.stderr);
+  assert.equal(JSON.parse(shotRes.stdout).path, shotOut);
+});

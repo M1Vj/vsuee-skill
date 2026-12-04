@@ -1739,3 +1739,169 @@ test('submitAssignment escapes onlineText HTML, isolates submissions.log with 06
     assert.equal((await fs.stat(logPath)).mode & 0o777, 0o600);
   }
 });
+
+test('downloadModule folder and assignment attachments do not nest files inside filename.pdf/ directories', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-isdir-fix-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const client = new MoodleClient({ baseUrl: 'https://elearning.vsu.edu.ph' });
+
+  // 1. Folder module child recursion
+  const folderOut = path.join(dir, 'folder_out');
+  client.fetchWithAuth = async (url) => {
+    if (url.includes('/mod/folder/view.php')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/html' }),
+        text: async () => '<span class="fp-filename"><a href="https://elearning.vsu.edu.ph/pluginfile.php/1/mod_folder/content/0/slides.pdf">slides.pdf</a></span>',
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/pdf' }),
+      body: new ReadableStream({
+        start(c) { c.enqueue(Buffer.from('%PDF-1.4')); c.close(); },
+      }),
+    };
+  };
+  await client.downloadModule('folder 10', folderOut);
+  const slidesStat = await fs.stat(path.join(folderOut, 'slides.pdf'));
+  assert.equal(slidesStat.isFile(), true);
+
+  // 2. Assignment attachments
+  const assignOut = path.join(dir, 'assign_out');
+  client.getAssignmentDetails = async () => ({
+    id: 20,
+    title: 'Lab 2',
+    attachments: [{ name: 'rubric.pdf', url: 'https://elearning.vsu.edu.ph/pluginfile.php/2/mod_assign/introattachment/0/rubric.pdf' }],
+  });
+  await client.downloadModule('assign 20', assignOut);
+  const rubricStat = await fs.stat(path.join(assignOut, 'rubric.pdf'));
+  assert.equal(rubricStat.isFile(), true);
+});
+
+test('downloadResource rejects unwrapped HTML pages and handles unencoded % in non-base64 data URIs', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-unwrap-data-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const client = new MoodleClient({ baseUrl: 'https://elearning.vsu.edu.ph' });
+
+  // 1. Unwrapped embedded link returning HTML login page is rejected (not written as PDF)
+  const pdfTarget = path.join(dir, 'slides.pdf');
+  client.fetchWithAuth = async (url) => {
+    if (url.includes('/mod/resource/view.php')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/html' }),
+        text: async () => '<div class="resourceworkaround"><a href="https://elearning.vsu.edu.ph/pluginfile.php/1/mod_resource/content/1/slides.pdf">slides.pdf</a></div>',
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+      text: async () => '<form action="/login/index.php"><input name="logintoken" value="tok" /></form>',
+    };
+  };
+  await assert.rejects(
+    client.downloadResource('https://elearning.vsu.edu.ph/mod/resource/view.php?id=5', pdfTarget, { isFile: true }),
+    /Session expired/,
+  );
+  await assert.rejects(fs.stat(pdfTarget), { code: 'ENOENT' });
+
+  // 2. Non-base64 SVG data URI with literal % does not throw URIError
+  const svgOut = path.join(dir, 'diagram.svg');
+  const res = await client.downloadResource('data:image/svg+xml,<svg width="100%"></svg>', svgOut, { isFile: true });
+  assert.equal(res.skipped, false);
+  assert.equal(await fs.readFile(svgOut, 'utf8'), '<svg width="100%"></svg>');
+});
+
+test('downloadImagesFromTarget --section extracts images past nested divs and decodes &amp;', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-sec-img-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const client = new MoodleClient({ baseUrl: 'https://elearning.vsu.edu.ph' });
+
+  const requestedUrls = [];
+  client.fetchWithAuth = async (url) => {
+    requestedUrls.push(url);
+    if (url.includes('/course/view.php')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'text/html' }),
+        text: async () => `
+          <ul>
+            <li id="section-1">
+              <div id="section-1-header" class="left side"></div>
+              <div class="content"><img src="https://elearning.vsu.edu.ph/pluginfile.php/1/img.png?a=1&amp;b=2" /></div>
+            </li>
+            <li id="section-2">
+              <div class="content"><img src="https://elearning.vsu.edu.ph/pluginfile.php/2/other.png" /></div>
+            </li>
+          </ul>
+          <footer id="page-footer"><img src="https://elearning.vsu.edu.ph/pluginfile.php/9/footer.png" /></footer>
+        `,
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'image/png' }),
+      body: new ReadableStream({
+        start(c) { c.enqueue(Buffer.from([0x89, 0x50, 0x4e, 0x47])); c.close(); },
+      }),
+    };
+  };
+
+  const result = await client.downloadImagesFromTarget('course 10', dir, { section: '1' });
+  assert.equal(result.totalFound, 1);
+  assert.ok(requestedUrls.includes('https://elearning.vsu.edu.ph/pluginfile.php/1/img.png?a=1&b=2'));
+  assert.ok(!requestedUrls.some(u => u.includes('other.png') || u.includes('footer.png')));
+
+  // Missing section returns 0 images instead of scraping the entire course
+  const missingResult = await client.downloadImagesFromTarget('course 10', dir, { section: '99' });
+  assert.equal(missingResult.totalFound, 0);
+});
+
+test('iCalendar export preserves native \\n escapes without double-escaping and strips CRLF from UID/URL', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-ics-escape-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  // 1. generateIcsCalendar strips CRLF from UID/URL and escapes bare CR in SUMMARY
+  const ics = generateIcsCalendar([{
+    uid: 'uid-1\r\nSUMMARY:INJECTED',
+    summary: 'Safe Title\rSUMMARY:INJECTED2',
+    dtstart: '20260918T090000Z',
+    url: 'https://elearning.vsu.edu.ph/mod/assign/view.php?id=1\r\nATTACH:https://evil.example',
+  }], { includeAlarms: false });
+  assert.doesNotMatch(ics, /\r\nSUMMARY:INJECTED/);
+  assert.doesNotMatch(ics, /\rSUMMARY:INJECTED2/);
+  assert.doesNotMatch(ics, /\r\nATTACH:https:\/\/evil\.example/);
+
+  // 2. Native Moodle calendar export does not double-escape \n or \\
+  const client = new MoodleClient({ baseUrl: 'https://elearning.vsu.edu.ph' });
+  client.sesskey = 'k1';
+  client.fetchWithAuth = async () => ({
+    ok: true,
+    status: 200,
+    text: async () => [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:native-1@elearning.vsu.edu.ph',
+      'SUMMARY:Quiz\\, Part 1',
+      'DESCRIPTION:Line 1\\nLine 2\\\\end',
+      'DTSTART:20260918T090000Z',
+      'DTEND:20260918T100000Z',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n'),
+  });
+  client.getTimeline = async () => [];
+  const outIcs = path.join(dir, 'cal.ics');
+  await client.exportCalendarIcs(outIcs, { includeAssignments: false });
+  const written = await fs.readFile(outIcs, 'utf8');
+  assert.match(written, /DESCRIPTION:Line 1\\nLine 2\\\\end/);
+  assert.doesNotMatch(written, /DESCRIPTION:Line 1\\\\n/);
+});

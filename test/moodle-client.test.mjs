@@ -544,3 +544,404 @@ test('course-scoped timeline requires structured events and never elects anonymo
   assert.deepEqual((await readScoped()).map(event => [event.id, event.courseid]), [[1, 10], [2, null], ['3', '20']]);
   assert.equal(fallbackCalls, 1);
 });
+
+test('extractCookieFromResponse skips deleted cookies and prefix-contaminated names', () => {
+  const client = new MoodleClient();
+  const multiHeaderRes = {
+    headers: {
+      getSetCookie: () => [
+        'MoodleSession=deleted; expires=Thu, 01-Jan-1970 00:00:01 GMT; Max-Age=0; path=/',
+        'FakeMoodleSession=attacker_val; path=/',
+        'MoodleSession=fresh_session_123; path=/; HttpOnly; Secure',
+      ],
+    },
+  };
+  assert.equal(client.extractCookieFromResponse(multiHeaderRes), 'fresh_session_123');
+
+  const onlyBadRes = {
+    headers: {
+      getSetCookie: () => [
+        'FakeMoodleSession=attacker_val; path=/',
+        'MoodleSession=deleted; Max-Age=0; path=/',
+      ],
+    },
+  };
+  assert.equal(client.extractCookieFromResponse(onlyBadRes), null);
+
+  const combinedHeaderRes = {
+    headers: {
+      get: (name) => name.toLowerCase() === 'set-cookie'
+        ? 'FakeMoodleSession=bad, MoodleSession=deleted; Max-Age=0, MoodleSession=real_combined_456; Path=/'
+        : null,
+    },
+  };
+  assert.equal(client.extractCookieFromResponse(combinedHeaderRes), 'real_combined_456');
+
+  // PHP hyphenated Expires + Max-Age=0 in combined header, negative Max-Age, and valid-then-deleted must return null
+  const phpDeletedCombined = {
+    headers: {
+      get: (name) => name.toLowerCase() === 'set-cookie'
+        ? 'MoodleSession=stale_token; expires=Thu, 01-Jan-1970 00:00:01 GMT; Max-Age=0; path=/'
+        : null,
+    },
+  };
+  assert.equal(client.extractCookieFromResponse(phpDeletedCombined), null);
+
+  const validThenDeleted = {
+    headers: {
+      getSetCookie: () => [
+        'MoodleSession=old_valid_token; Path=/',
+        'MoodleSession=old_valid_token; Max-Age=-1; Path=/',
+      ],
+    },
+  };
+  assert.equal(client.extractCookieFromResponse(validThenDeleted), null);
+});
+
+test('callAjax recovers from stale sesskey / 303 relogin / invalidsesskey and deduplicates concurrent autoLogin', async (t) => {
+  const tmpDir = fsSync.mkdtempSync(path.join(os.tmpdir(), 'vsuee-ajax-relog-'));
+  t.after(() => fsSync.rmSync(tmpDir, { recursive: true, force: true }));
+  const client = new MoodleClient({
+    baseUrl: 'https://elearning.vsu.edu.ph',
+    sessionFile: path.join(tmpDir, 'session.json'),
+  });
+  await client.saveCredentials('student', 'synthetic-pass');
+  client.sessionCookie = 'old-cookie';
+  client.sesskey = 'OLD_KEY';
+
+  let loginCalls = 0;
+  client.login = async () => {
+    loginCalls++;
+    await new Promise(r => setTimeout(r, 20));
+    client.sessionCookie = 'new-cookie';
+    client.sesskey = 'NEW_KEY';
+    return { success: true };
+  };
+
+  // Deduplicate concurrent autoLogin() calls
+  const relogResults = await Promise.all([
+    client.autoLogin(),
+    client.autoLogin(),
+    client.autoLogin(),
+  ]);
+  assert.equal(loginCalls, 1);
+  assert.ok(relogResults.every(r => r.success));
+
+  // Stale sesskey triggers 303 -> /login/ -> autoLogin -> retries with NEW_KEY
+  client.sesskey = 'STALE_KEY';
+  const seenUrls = [];
+  client.fetchWithAuth = async (url) => {
+    seenUrls.push(url);
+    if (url.includes('sesskey=STALE_KEY')) {
+      return {
+        ok: false,
+        status: 303,
+        headers: new Headers({ location: 'https://elearning.vsu.edu.ph/login/index.php' }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => [{ error: false, data: { recovered: true } }],
+    };
+  };
+  const data = await client.callAjax('core_test_method', {});
+  assert.deepEqual(data, { recovered: true });
+  assert.equal(seenUrls.length, 2);
+  assert.match(seenUrls[1], /sesskey=NEW_KEY/);
+
+  // invalidsesskey refreshes via checkStatus and retries with refreshed sesskey
+  client.sesskey = 'EXPIRED_KEY';
+  client.checkStatus = async () => {
+    client.sesskey = 'REFRESHED_KEY';
+    return { authenticated: true };
+  };
+  client.fetchWithAuth = async (url) => {
+    if (url.includes('sesskey=EXPIRED_KEY')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => [{ error: true, exception: { errorcode: 'invalidsesskey', message: 'Invalid sesskey' } }],
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => [{ error: false, data: { ok: 1 } }],
+    };
+  };
+  assert.deepEqual(await client.callAjax('core_test_method', {}), { ok: 1 });
+
+  // HTML login response when autoRelogin is off produces clear auth error instead of SyntaxError
+  client.canAutoRelogin = () => false;
+  client.fetchWithAuth = async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers({ 'content-type': 'text/html' }),
+    text: async () => '<form action="/login/index.php"><input name="logintoken" value="x" /></form>',
+  });
+  await assert.rejects(client.callAjax('core_test_method', {}), /Session expired or non-JSON/);
+});
+
+test('touch and HTML scrapers reject login pages containing logintoken', async () => {
+  const client = new MoodleClient();
+  client.sessionCookie = 'expired-cookie';
+  const loginRes = {
+    ok: true,
+    status: 200,
+    text: async () => '<form action="/login/index.php"><input name="logintoken" value="abc" /></form>',
+  };
+  client.fetchWithAuth = async () => loginRes;
+
+  await assert.rejects(client.touch(), /Session is not authenticated/);
+  await assert.rejects(client.getAssignmentDetails(1), /Session expired/);
+  await assert.rejects(client.getPageContent(1), /Session expired/);
+  await assert.rejects(client.getQuizDetails(1), /Session expired/);
+  await assert.rejects(client.getForumDiscussions(1), /Session expired/);
+  await assert.rejects(client.getUrlDetails(1), /Session expired/);
+  await assert.rejects(client.getGrades(1), /Session expired/);
+});
+
+test('HTML parsers decode entities/&amp;, scope section hidden flag to header, and support custom baseUrl', async () => {
+  const client = new MoodleClient({ baseUrl: 'https://moodle.custom.edu' });
+  client.callAjax = async () => { throw new Error('force fallback'); };
+
+  // Course contents: activity restriction inside visible section does not mark section hidden; &amp; decoded
+  client.fetchWithAuth = async (url) => {
+    if (url.includes('/course/view.php')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => `
+          <h1>CS &amp; IT 101</h1>
+          <li id="section-1" class="section main clearfix">
+            <h3 class="sectionname"><span>Week 1 &amp; 2</span></h3>
+            <ul class="section img-text">
+              <li class="activity assign modtype_assign" id="module-55">
+                <a class="aalink" href="https://moodle.custom.edu/mod/assign/view.php?id=55&amp;forceview=1">
+                  <span class="instancename">Lab &amp; Quiz</span>
+                </a>
+                <div class="availabilityinfo">Not available unless: You achieve a required score</div>
+              </li>
+            </ul>
+          </li>
+        `,
+      };
+    }
+    if (url.includes('/mod/assign/index.php')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => `
+          <table>
+            <tr>
+              <td>Week 1</td>
+              <td><a class="aalink" href="/mod/assign/view.php?id=88">Lab &amp; Report</a></td>
+              <td>Tomorrow</td>
+              <td>No attempt</td>
+              <td>-</td>
+            </tr>
+          </table>
+        `,
+      };
+    }
+    if (url.includes('/mod/url/view.php')) {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => `<h2>Video &amp; Slides</h2><div class="urlworkaround"><a href="https://example.org/watch?v=1&amp;t=30">Open</a></div>`,
+      };
+    }
+    return { ok: true, status: 200, text: async () => '' };
+  };
+
+  const course = await client.getCourseContents(10);
+  assert.equal(course.title, 'CS & IT 101');
+  assert.equal(course.sections[0].name, 'Week 1 & 2');
+  assert.equal(course.sections[0].hidden, false);
+  assert.equal(course.sections[0].activities[0].name, 'Lab & Quiz');
+  assert.equal(course.sections[0].activities[0].link, 'https://moodle.custom.edu/mod/assign/view.php?id=55&forceview=1');
+
+  const assigns = await client.getAssignments(10);
+  assert.equal(assigns.length, 1);
+  assert.equal(assigns[0].id, 88);
+  assert.equal(assigns[0].name, 'Lab & Report');
+  assert.equal(assigns[0].link, 'https://moodle.custom.edu/mod/assign/view.php?id=88');
+
+  const urlMod = await client.getUrlDetails(7);
+  assert.equal(urlMod.title, 'Video & Slides');
+  assert.equal(urlMod.targetUrl, 'https://example.org/watch?v=1&t=30');
+});
+
+test('submitAssignment rejects HTTP 200 Moodle HTML errors, unverified status, and failed --final', async () => {
+  const client = new MoodleClient({ baseUrl: 'https://elearning.vsu.edu.ph' });
+  client.sessionCookie = 'mock-cookie';
+
+  // 1. HTTP 200 alert-danger error on savesubmission rejects
+  client.fetchWithAuth = async (url, opts = {}) => {
+    if (opts.method === 'POST') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<div class="alert alert-danger">Nothing was submitted.</div>',
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '<form action="/mod/assign/view.php"><input name="sesskey" value="k1" /></form>',
+    };
+  };
+  await assert.rejects(
+    client.submitAssignment(101, { onlineText: 'hi' }),
+    /Moodle rejected submission: Nothing was submitted/,
+  );
+
+  // 2. Post-submission status still "No attempt" rejects instead of claiming verified: true
+  client.fetchWithAuth = async (url, opts = {}) => {
+    if (opts.method === 'POST') return { ok: true, status: 200, text: async () => 'ok' };
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '<form action="/mod/assign/view.php"><input name="sesskey" value="k1" /></form>',
+    };
+  };
+  client.getAssignmentDetails = async () => ({
+    id: 101,
+    title: 'Lab 1',
+    course: 'CS 101',
+    status: 'No attempt',
+    submittedFiles: [],
+    onlineText: null,
+  });
+  await assert.rejects(
+    client.submitAssignment(101, { onlineText: 'hi' }),
+    /Submission could not be verified/,
+  );
+
+  // 3. --final fails when finalization fails and assignment remains Draft
+  client.fetchWithAuth = async (url, opts = {}) => {
+    if (url.includes('action=submit')) {
+      return { ok: false, status: 500, text: async () => 'error' };
+    }
+    if (opts.method === 'POST') return { ok: true, status: 200, text: async () => 'ok' };
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '<form action="/mod/assign/view.php"><input name="sesskey" value="k1" /></form>',
+    };
+  };
+  client.getAssignmentDetails = async () => ({
+    id: 101,
+    title: 'Lab 1',
+    course: 'CS 101',
+    status: 'Draft (not submitted)',
+    submittedFiles: [],
+    onlineText: 'hi',
+  });
+  await assert.rejects(
+    client.submitAssignment(101, { onlineText: 'hi', final: true }),
+    /Failed to load final submission confirmation/,
+  );
+
+  // 4. --final returning HTTP 200 on confirm POST while post-check still shows Draft must reject
+  client.fetchWithAuth = async (url, opts = {}) => {
+    if (url.includes('action=submit')) {
+      return { ok: true, status: 200, text: async () => '<form action="savesubmit"><input name="confirm" value="1" /></form>' };
+    }
+    if (opts.method === 'POST') return { ok: true, status: 200, text: async () => '<html><body>ok</body></html>' };
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '<form action="/mod/assign/view.php"><input name="sesskey" value="k1" /></form>',
+    };
+  };
+  client.getAssignmentDetails = async () => ({
+    id: 101,
+    title: 'Lab 1',
+    course: 'CS 101',
+    status: 'Draft (not submitted)',
+    isSubmitted: true,
+    submittedFiles: [],
+    onlineText: 'hi',
+  });
+  await assert.rejects(
+    client.submitAssignment(101, { onlineText: 'hi', final: true }),
+    /finalization for grading did not complete/,
+  );
+
+  // 5. Hidden alert-danger template with &times; button and instructor #intro warning (including nested divs) do NOT false-reject valid submission
+  client.fetchWithAuth = async (url, opts = {}) => {
+    if (opts.method === 'POST') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => `
+          <div id="intro">
+            <div class="no-overflow"><p>Read carefully.</p></div>
+            <div class="alert alert-danger">No late submissions!</div>
+            <p>Topic: invalidsesskey</p>
+          </div>
+          <div class="alert alert-danger d-none"><button class="close">&times;</button></div>
+        `,
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '<form action="/mod/assign/view.php"><input name="sesskey" value="k1" /></form>',
+    };
+  };
+  client.getAssignmentDetails = async () => ({
+    id: 101,
+    title: 'Lab 1',
+    course: 'CS 101',
+    status: 'Submitted for grading',
+    isSubmitted: true,
+    submittedFiles: [],
+    onlineText: 'hi',
+  });
+  const validRes = await client.submitAssignment(101, { onlineText: 'hi', final: false });
+  assert.equal(validRes.success, true);
+
+  // 6. Visible alert-danger carrying aria-hidden="false" or overflow-hidden MUST still reject
+  client.fetchWithAuth = async (url, opts = {}) => {
+    if (opts.method === 'POST') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<div class="alert alert-danger overflow-hidden" aria-hidden="false">File exceeds maximum size.</div>',
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '<form action="/mod/assign/view.php"><input name="sesskey" value="k1" /></form>',
+    };
+  };
+  await assert.rejects(
+    client.submitAssignment(101, { onlineText: 'hi', final: false }),
+    /Moodle rejected submission: File exceeds maximum size/,
+  );
+
+  // 7. Cookie deletion honors RFC 6265 Max-Age precedence over Expires and trailing whitespace
+  assert.equal(
+    client.extractCookieFromResponse({
+      headers: {
+        getSetCookie: () => ['MoodleSession=fresh999; Max-Age=3600 ; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/'],
+      },
+    }),
+    'fresh999',
+  );
+  assert.equal(
+    client.extractCookieFromResponse({
+      headers: {
+        getSetCookie: () => ['MoodleSession=stale000; Max-Age=0 '],
+      },
+    }),
+    null,
+  );
+});

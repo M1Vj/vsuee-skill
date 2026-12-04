@@ -241,7 +241,7 @@ async function main() {
     sessionClearArgs[0] === 'session' && sessionClearArgs[1] === 'clear';
 
   const isJson = args.includes('--json');
-  const watchStop = command === 'watch' || command === 'monitor' ? new AbortController() : null;
+  const watchStop = ['sync', 'watch', 'monitor'].includes(command) ? new AbortController() : null;
   const client = new MoodleClient({ signal: watchStop?.signal });
 
   const getArg = (flag, alias = null) => {
@@ -749,7 +749,7 @@ async function main() {
       case 'ical': {
         let courseId = getArg('--course');
         const pos1 = getPositionalArg(1);
-        let exportPath = getArg('--export', '-e') || getArg('--out');
+        let exportPath = getArg('--export', '-e') || getArg('--out', '-o');
 
         if (pos1 && pos1.toLowerCase().endsWith('.ics')) {
           exportPath = exportPath || pos1;
@@ -1537,7 +1537,10 @@ async function main() {
       case 'sync': {
         const sm = new SyncManager();
         let stopped = false;
-        const stop = () => { stopped = true; };
+        const stop = () => {
+          stopped = true;
+          watchStop?.abort();
+        };
         process.on('SIGINT', stop);
         process.on('SIGTERM', stop);
         try {
@@ -2221,7 +2224,7 @@ ${progArgsXml}
           else target = `${client.baseUrl}/my/`;
         }
 
-        const out = getArg('--out') || path.join(process.cwd(), `vsuee_screenshot_${Date.now()}.png`);
+        const out = getArg('--out', '-o') || path.join(process.cwd(), `vsuee_screenshot_${Date.now()}.png`);
         const selector = getArg('--selector') || getArg('--element');
         const section = getArg('--section') || undefined;
         const fullPage = !args.includes('--viewport-only') && !args.includes('--no-full-page');
