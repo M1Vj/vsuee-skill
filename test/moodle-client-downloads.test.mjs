@@ -1236,3 +1236,65 @@ test('native UTC calendar events keep positive event durations', async () => {
     await fs.rm(dir, { force: true, recursive: true });
   }
 });
+
+test('native all-day calendar events retain civil dates and exclusive ends', async (t) => {
+  const cases = [
+    ['implicit', 'DTSTART;VALUE=DATE:20300228', [], ['DTSTART;VALUE=DATE:20300228']],
+    ['span', 'DTSTART;VALUE="DATE":20301231', ['DTEND;VALUE=DATE:20310102'],
+      ['DTSTART;VALUE=DATE:20301231', 'DTEND;VALUE=DATE:20310102']],
+    ['leap', 'dtstart;value=date:20320229', ['DURATION:P2D'],
+      ['DTSTART;VALUE=DATE:20320229', 'DURATION:P2D']],
+    ['week', 'DTSTART;VALUE=DATE:20300301', ['DURATION:P1W'],
+      ['DTSTART;VALUE=DATE:20300301', 'DURATION:P1W']],
+    ['timed', 'DTSTART;X-LABEL="Example;VALUE=DATE: text":20300228T000000Z', ['DTEND:20300228T010000Z'],
+      ['DTSTART:20300228T000000Z', 'DTEND:20300228T010000Z']],
+    ['hours', 'DTSTART;VALUE=DATE:20300302', ['DURATION:PT24H'], null],
+    ['bad-end', 'DTSTART;VALUE=DATE:20300302', ['DTEND;VALUE=DATE:20300302'], null],
+    ['777', 'DTSTART;VALUE=DATE:20300229', [], null],
+  ];
+  // Compare Gregorian boundary dates with an independent UTC round-trip.
+  for (const year of [1900, 1999, 2000, 2032, 2100, 2400]) {
+    for (let month = 0; month <= 13; month++) {
+      for (const day of [0, 1, 27, 28, 29, 30, 31, 32]) {
+        const candidate = String(year) + String(month).padStart(2, '0') + String(day).padStart(2, '0');
+        const normalized = new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10).replace(/-/g, '');
+        const start = 'DTSTART;VALUE=DATE:' + candidate;
+        cases.push(['oracle-' + candidate, start, [], candidate === normalized ? [start] : null]);
+      }
+    }
+  }
+  const calendar = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Offline fixture//EN',
+    ...cases.flatMap(([id, start, extra]) => [
+      'BEGIN:VEVENT', 'UID:' + id + '@example.invalid', 'DTSTAMP:20200101T000000Z',
+      start, ...extra, 'SUMMARY:' + id, 'END:VEVENT',
+    ]),
+    'END:VCALENDAR', '',
+  ].join('\r\n');
+  const client = {
+    sesskey: 'offline-fixture', baseUrl: 'https://example.invalid',
+    async fetchWithAuth() { return { ok: true, text: async () => calendar }; },
+    async getTimeline() { return [{ id: 777, timestart: '2030-03-01T00:00:00Z', name: 'Dated fallback' }]; },
+    async getAssignments() { return []; },
+  };
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-date-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, 'all-day.ics');
+  const { eventCount } = await MoodleClient.prototype.exportCalendarIcs.call(client, dest, { includeAlarms: false });
+  const ics = await fs.readFile(dest, 'utf8');
+  const rows = [...ics.matchAll(/^BEGIN:VEVENT\r\n([\s\S]*?)^END:VEVENT\r\n/gm)].map(m => m[1].split('\r\n'));
+  for (const [id, , , expected] of cases) {
+    const matches = rows.filter(lines => lines.includes('UID:' + id + '@example.invalid'));
+    if (!expected) {
+      assert.equal(matches.length, 0, id + ' is malformed, not an implicit one-day event');
+      continue;
+    }
+    assert.equal(matches.length, 1, id);
+    assert.deepEqual(matches[0].filter(line => /^(?:DTSTART|DTEND|DURATION)[:;]/.test(line)), expected, id);
+  }
+  const fallback = rows.find(lines => lines.includes('UID:vsuee-timeline-777@elearning.vsu.edu.ph'));
+  assert.ok(fallback?.includes('DTSTART:20300301T000000Z'), 'malformed native date does not suppress valid fallback');
+  const expectedCount = cases.filter(([, , , expected]) => expected !== null).length + 1;
+  assert.equal(eventCount, expectedCount);
+  assert.equal(rows.length, expectedCount);
+});
