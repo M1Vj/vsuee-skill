@@ -1117,3 +1117,64 @@ test('downloadAssignmentAttachments downloads files in parallel using bounded co
 });
 
 
+test('native UTC start-only calendar events keep their implicit ends', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-end-'));
+  try {
+    const startOnlyFixtures = [
+      ['101', '20301212T040000Z', ':', []],
+      ['102', '20301231T235959Z', ';VALUE=DATE-TIME:', [
+        'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Fixture', 'TRIGGER:-PT1M',
+        'REPEAT:1', 'DURATION:PT1M', 'END:VALARM',
+      ]],
+      ['103', '20300228T000000Z', ':', []],
+    ];
+    const event = (id, startLine, extra = []) => [
+      'BEGIN:VEVENT', 'UID:' + id + '@example.invalid', 'DTSTAMP:20200101T000000Z',
+      startLine, 'SUMMARY:Fixture ' + id, ...extra, 'END:VEVENT',
+    ];
+    const calendar = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Offline test//EN',
+      ...startOnlyFixtures.flatMap(([id, start, separator, extra]) =>
+        event(id, 'DTSTART' + separator + start, extra)),
+      ...event('202', 'DTSTART:20301213T040000Z', ['DTEND:20301213T060000Z']),
+      'END:VCALENDAR', '',
+    ].join('\r\n');
+    const client = {
+      sesskey: 'offline-fixture',
+      baseUrl: 'https://example.invalid',
+      async fetchWithAuth() {
+        return { ok: true, text: async () => calendar };
+      },
+      async getTimeline() {
+        return [
+          { id: 101, courseid: 5, assignmentDueModuleId: 1, timestart: '2030-12-12T04:00:00Z', name: 'Same deadline' },
+          { id: 303, courseid: 5, timestart: '2030-12-14T04:00:00Z', name: 'Timeline control' },
+        ];
+      },
+      async getAssignments() {
+        return [{ id: 1, courseid: 5, duedate: '2030-12-12T04:00:00Z' }];
+      },
+    };
+    const dest = path.join(dir, 'fake.ics');
+    const { eventCount } = await MoodleClient.prototype.exportCalendarIcs.call(client, dest, { includeAlarms: false });
+    assert.equal(eventCount, 5);
+    const ics = await fs.readFile(dest, 'utf8');
+    const events = [...ics.matchAll(/^BEGIN:VEVENT\r\n([\s\S]*?)^END:VEVENT\r\n/gm)].map(m => m[1]);
+    assert.equal(events.length, 5);
+    const row = (uid) => {
+      const matching = events.find(e => e.split('\r\n').includes('UID:' + uid));
+      assert.ok(matching, uid);
+      return matching;
+    };
+    assert.match(row('202@example.invalid'), /DTSTART:20301213T040000Z\r\nDTEND:20301213T060000Z\r\n/);
+    assert.match(row('vsuee-timeline-303@elearning.vsu.edu.ph'), /DTSTART:20301214T040000Z\r\nDTEND:20301214T050000Z\r\n/);
+    assert.doesNotMatch(ics, /UID:vsuee-(?:timeline-101|assign-1)@/);
+    for (const [id, start] of startOnlyFixtures) {
+      const record = row(id + '@example.invalid');
+      assert.ok(record.includes('DTSTART:' + start + '\r\n'), id);
+      assert.doesNotMatch(record, /^DTEND[:;]/m, id + ' must keep its implicit end');
+    }
+  } finally {
+    await fs.rm(dir, { force: true, recursive: true });
+  }
+});
