@@ -1665,3 +1665,55 @@ test('daemon install validates --interval, XML-escapes plist fields, and daemon 
   assert.equal(uninstall2.status, 0, uninstall2.stderr);
   assert.match(uninstall2.stdout, /Daemon was not installed/);
 });
+
+test('SyncManager rejects non-numeric courseId and sync aborts in-flight fetches on SIGINT', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-sync-validate-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const sm = new SyncManager({ snapshotsDir: dir });
+
+  for (const badId of ['abc', '0', '-5', '12.3', '10abc']) {
+    await assert.rejects(
+      sm.buildSnapshot({ client: { checkStatus: async () => ({ authenticated: true }) }, courseId: badId }),
+      /Invalid course ID/,
+    );
+    assert.throws(
+      () => sm.diffSnapshots({ courses: [], assignments: [], timeline: [] }, { courses: [], assignments: [], timeline: [] }, { courseId: badId }),
+      /Invalid course ID/,
+    );
+  }
+
+  // Verify `vsuee sync` wires AbortController signal to MoodleClient and aborts on SIGINT
+  const home = path.join(dir, 'home');
+  await fs.mkdir(home, { recursive: true });
+  const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url).href;
+  const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url).href;
+  const script = `
+    import { MoodleClient } from ${JSON.stringify(clientUrl)};
+    MoodleClient.prototype.init = async function() { this.sessionCookie = 'tok'; };
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts = {}) => {
+      if (!opts.signal) throw new Error('MISSING_ABORT_SIGNAL');
+      return new Promise((_, reject) => {
+        if (opts.signal.aborted) return reject(new Error('ABORTED_IMMEDIATELY'));
+        const guard = setTimeout(() => reject(new Error('SIGINT_TIMEOUT')), 2000);
+        const trigger = setTimeout(() => process.kill(process.pid, 'SIGINT'), 20);
+        opts.signal.addEventListener('abort', () => {
+          clearTimeout(guard);
+          clearTimeout(trigger);
+          process.stderr.write('SIGNAL_ABORTED\\n');
+          reject(new Error('FETCH_ABORTED_BY_SIGNAL'));
+        }, { once: true });
+      });
+    };
+    process.argv = [process.execPath, 'vsuee', 'sync'];
+    await import(${JSON.stringify(cliUrl)});
+  `;
+  const res = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  assert.ifError(res.error);
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /SIGNAL_ABORTED/);
+});

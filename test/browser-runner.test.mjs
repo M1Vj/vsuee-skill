@@ -149,3 +149,57 @@ test('BrowserRunner closes browser on setup errors in openInteractiveSession and
   );
   assert.equal(loginClosed, true);
 });
+
+test('BrowserRunner sets httpOnly host-bound cookie and interactiveLogin waits for same-origin authenticated state', async () => {
+  const addedCookies = [];
+  const runner = new BrowserRunner({
+    baseUrl: 'https://custom.vsu.edu.ph',
+    sessionCookie: 'secret-sess',
+  });
+  runner.getPlaywright = async () => ({
+    launch: async () => ({
+      newContext: async () => ({
+        addCookies: async (cookies) => { addedCookies.push(...cookies); },
+        newPage: async () => ({
+          goto: async () => {},
+        }),
+      }),
+      close: async () => {},
+    }),
+  });
+  const session = await runner.openInteractiveSession({ url: '/my/', headed: false });
+  await session.browser.close();
+  assert.equal(addedCookies.length, 1);
+  assert.equal(addedCookies[0].httpOnly, true);
+  assert.equal(addedCookies[0].secure, true);
+  assert.equal(addedCookies[0].url, 'https://custom.vsu.edu.ph');
+  assert.equal('domain' in addedCookies[0], false);
+
+  // interactiveLogin must NOT capture pre-auth cookie while user visits external IdP / SSO page
+  const urls = [
+    'https://custom.vsu.edu.ph/login/index.php',
+    'https://sso.vsu.edu.ph/oauth/authorize',
+    'https://custom.vsu.edu.ph/my/',
+  ];
+  let idx = 0;
+  const cookieQueryArgs = [];
+  runner.getPlaywright = async () => ({
+    launch: async () => ({
+      newContext: async () => ({
+        cookies: async (arg) => {
+          cookieQueryArgs.push(arg);
+          return [{ name: 'MoodleSession', value: idx >= 2 ? 'auth-cookie-final' : 'pre-auth-cookie' }];
+        },
+        newPage: async () => ({
+          goto: async () => {},
+          url: () => urls[Math.min(idx++, urls.length - 1)],
+          evaluate: async () => false,
+        }),
+      }),
+      close: async () => {},
+    }),
+  });
+  const captured = await runner.interactiveLogin();
+  assert.equal(captured, 'auth-cookie-final');
+  assert.ok(cookieQueryArgs.every(arg => Array.isArray(arg) && arg[0] === 'https://custom.vsu.edu.ph'));
+});
