@@ -161,6 +161,15 @@ async function promptPassword(query, showPlain = false) {
   });
 }
 
+function escapeXml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 async function main() {
   const args = process.argv.slice(2);
 
@@ -180,13 +189,14 @@ async function main() {
     '--type',
     '--mod', '--module',
     '--file',
+    '--text', '-t',
     '--selector', '--element',
     '--section',
     '--width',
     '--height',
     '--timeout',
     '--selector-timeout',
-    '--out',
+    '--out', '-o',
     '--interval',
     '--course',
     '--assign',
@@ -374,8 +384,12 @@ async function main() {
           await client.saveSession();
           console.log(`Auto-relogin is now ${client.autoRelogin ? 'ENABLED' : 'DISABLED'}.`);
         } else if (sub === 'save-credentials') {
-          let username = args[2] || getArg('--user') || process.env.VSUEE_USERNAME;
-          let password = args[3] || getArg('--pass') || process.env.VSUEE_PASSWORD;
+          const userFlag = getArg('--user');
+          const passFlag = getArg('--pass');
+          const positionalCreds = positionalArgs.slice(2);
+          let posIdx = 0;
+          let username = userFlag || positionalCreds[posIdx++] || process.env.VSUEE_USERNAME;
+          let password = passFlag || positionalCreds[posIdx++] || process.env.VSUEE_PASSWORD;
           if (!username) {
             username = await promptText('VSU eLearning Username/Student ID: ');
           }
@@ -393,6 +407,7 @@ async function main() {
           console.log('Cleared saved VSUEE session.');
         } else {
           console.error('Unknown session action. Use: get, set <cookie>, auto <on|off>, save-credentials [username] [password], clear');
+          process.exit(1);
         }
         break;
       }
@@ -404,8 +419,12 @@ async function main() {
           (statusArgs.length === 1 || (statusArgs.length === 2 && statusArgs[1] === 'status'));
         const sub = statusOnly ? 'status' : args[1] || 'status';
         if (sub === 'set' || sub === 'save') {
-          let username = args[2] || getArg('--user') || process.env.VSUEE_USERNAME;
-          let password = args[3] || getArg('--pass') || process.env.VSUEE_PASSWORD;
+          const userFlag = getArg('--user');
+          const passFlag = getArg('--pass');
+          const positionalCreds = positionalArgs.slice(2);
+          let posIdx = 0;
+          let username = userFlag || positionalCreds[posIdx++] || process.env.VSUEE_USERNAME;
+          let password = passFlag || positionalCreds[posIdx++] || process.env.VSUEE_PASSWORD;
           if (!username) {
             username = await promptText('VSU eLearning Username/Student ID: ');
           }
@@ -436,6 +455,7 @@ async function main() {
           console.log('Saved credentials removed.');
         } else {
           console.error('Usage: vsuee credentials set [username] [password] | status | clear');
+          process.exit(1);
         }
         break;
       }
@@ -879,7 +899,7 @@ async function main() {
         const concurrency = parseInt(getArg('--concurrency', '-c') || '4', 10);
 
         if (downloadRubric) {
-          console.log(`Downloading attached rubric files for assignment ${assignId}...`);
+          if (!isJson) console.log(`Downloading attached rubric files for assignment ${assignId}...`);
           let progress = null;
           const rubricRes = await client.downloadAssignmentRubrics(assignId, dest, {
             concurrency,
@@ -915,7 +935,7 @@ async function main() {
         }
 
         if (downloadSub) {
-          console.log(`Downloading student submitted files for assignment ${assignId}...`);
+          if (!isJson) console.log(`Downloading student submitted files for assignment ${assignId}...`);
           let progress = null;
           const subRes = await client.downloadSubmissionFiles(assignId, dest, {
             concurrency,
@@ -1045,10 +1065,12 @@ async function main() {
         // If submissions command or no assignId, show course/all submissions
         if (isMulti || !assignId) {
           const targetCourse = courseId;
-          if (!targetCourse) {
-            console.log('Fetching assignment submissions across enrolled courses...');
-          } else {
-            console.log(`Fetching submissions for course ${targetCourse}...`);
+          if (!isJson) {
+            if (!targetCourse) {
+              console.log('Fetching assignment submissions across enrolled courses...');
+            } else {
+              console.log(`Fetching submissions for course ${targetCourse}...`);
+            }
           }
 
           let progress = null;
@@ -1095,11 +1117,11 @@ async function main() {
         }
 
         // Single assignment inspection
-        console.log(`Inspecting submission status for assignment ${assignId}...`);
+        if (!isJson) console.log(`Inspecting submission status for assignment ${assignId}...`);
         const details = await client.getSubmissionStatus(assignId);
 
         if (downloadRubric) {
-          console.log(`Downloading attached rubric files for "${details.title}"...`);
+          if (!isJson) console.log(`Downloading attached rubric files for "${details.title}"...`);
           let progress = null;
           const rubricRes = await client.downloadAssignmentRubrics(assignId, dest, {
             concurrency,
@@ -1136,7 +1158,7 @@ async function main() {
         }
 
         if (downloadSub) {
-          console.log(`Downloading student submission files for "${details.title}"...`);
+          if (!isJson) console.log(`Downloading student submission files for "${details.title}"...`);
           let progress = null;
           const subRes = await client.downloadSubmissionFiles(assignId, dest, {
             concurrency,
@@ -1524,6 +1546,7 @@ async function main() {
             const all = args.includes('--all') || args.includes('-a');
             const courseId = getArg('--course') || getPositionalArg(1);
             const downloadNew = args.includes('--download-new');
+            const notify = !args.includes('--no-notify') && args.includes('--notify');
             const dest = getArg('--dest') || undefined;
             const force = args.includes('--force');
             const quiet = args.includes('--quiet') || args.includes('-q');
@@ -1556,6 +1579,10 @@ async function main() {
             // Save new snapshot if changes or initial or force
             if (diffResult.hasChanges || diffResult.isInitial || force) {
               await save(newSnapshot);
+            }
+
+            if (!stopped && notify && diffResult.hasChanges) {
+              sm.notifySystem('VSUEE Course Update', `${diffResult.totalChangeCount} new update(s) detected in your courses!`);
             }
 
             // Auto-download new materials if requested
@@ -1834,10 +1861,17 @@ async function main() {
 
         switch (subAction) {
           case 'install': {
+            const intervalFlags = args.filter(arg => arg === '--interval' || arg.startsWith('--interval='));
+            if (intervalFlags.length > 1) throw new Error('Specify --interval at most once.');
+            const intervalMins = intervalFlags.length ? Number(getArg('--interval')) : 15;
+            const maxIntervalMins = Math.floor(2_147_483_647 / 60_000);
+            if (!Number.isFinite(intervalMins) || intervalMins < 1 || intervalMins > maxIntervalMins) {
+              throw new Error(`--interval must be a number from 1 to ${maxIntervalMins} minutes.`);
+            }
+
             await fs.mkdir(plistDir, { recursive: true });
             await fs.mkdir(logDir, { recursive: true });
 
-            const intervalMins = parseFloat(getArg('--interval') || '15');
             const intervalSec = Math.max(60, Math.round(intervalMins * 60));
             const nodeBin = process.execPath;
             const scriptPath = path.resolve(process.argv[1]);
@@ -1852,14 +1886,15 @@ async function main() {
             if (dest) progArgs.push('--dest', expandHome(dest));
             if (course) progArgs.push('--course', course);
 
-            const progArgsXml = progArgs.map(arg => `        <string>${arg}</string>`).join('\n');
+            const progArgsXml = progArgs.map(arg => `        <string>${escapeXml(arg)}</string>`).join('\n');
+            const envPath = process.env.PATH || '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
 
             const plistContent = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>${plistLabel}</string>
+    <string>${escapeXml(plistLabel)}</string>
     <key>ProgramArguments</key>
     <array>
 ${progArgsXml}
@@ -1869,15 +1904,15 @@ ${progArgsXml}
     <key>RunAtLoad</key>
     <true/>
     <key>StandardOutPath</key>
-    <string>${stdoutPath}</string>
+    <string>${escapeXml(stdoutPath)}</string>
     <key>StandardErrorPath</key>
-    <string>${stderrPath}</string>
+    <string>${escapeXml(stderrPath)}</string>
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>${process.env.PATH || '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'}</string>
+        <string>${escapeXml(envPath)}</string>
         <key>HOME</key>
-        <string>${os.homedir()}</string>
+        <string>${escapeXml(os.homedir())}</string>
     </dict>
 </dict>
 </plist>
@@ -2057,11 +2092,9 @@ ${progArgsXml}
 
           case 'uninstall': {
             let removedAny = false;
-            for (const p of [plistPath, legacyPlistPath]) {
-              if (existsSync(p)) {
-                try { await execFileAsync('launchctl', ['unload', p]); } catch {}
-                try { await fs.unlink(p); removedAny = true; } catch {}
-              }
+            if (existsSync(plistPath)) {
+              try { await execFileAsync('launchctl', ['unload', plistPath]); } catch {}
+              try { await fs.unlink(plistPath); removedAny = true; } catch {}
             }
             if (removedAny) {
               console.log('Daemon plist removed and unloaded successfully.');

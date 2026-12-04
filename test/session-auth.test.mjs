@@ -8,6 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import http from 'node:http';
 import {
   MoodleClient,
   encryptCredential,
@@ -652,5 +653,261 @@ test('credentials status emits only booleans in JSON mode without changing saved
       assert.equal(await fs.readFile(session, 'utf8'), fixture);
       assert.deepEqual(await fs.readdir(config), ['session.json']);
     }
+  }
+});
+
+test('MoodleClient isSameOriginUrl validates exact origin and http(s) scheme', () => {
+  const client = new MoodleClient({ baseUrl: 'https://elearning.vsu.edu.ph' });
+  assert.equal(client.isSameOriginUrl('https://elearning.vsu.edu.ph/my/'), true);
+  assert.equal(client.isSameOriginUrl('/mod/page/view.php?id=1'), true);
+  assert.equal(client.isSameOriginUrl('http://elearning.vsu.edu.ph/my/'), false);
+  assert.equal(client.isSameOriginUrl('https://evil.example/my/'), false);
+  assert.equal(client.isSameOriginUrl('//evil.example/my/'), false);
+  assert.equal(client.isSameOriginUrl('https://elearning.vsu.edu.ph.evil.example/my/'), false);
+  assert.equal(client.isSameOriginUrl('data:text/html,hi'), false);
+  assert.equal(client.isSameOriginUrl('javascript:alert(1)'), false);
+  assert.equal(client.isSameOriginUrl(''), false);
+  assert.equal(client.isSameOriginUrl(null), false);
+});
+
+test('fetchWithAuth strips MoodleSession on cross-origin requests and blocks cross-origin session fixation and autoLogin', async (t) => {
+  const { client, configDir } = createTestClient(t);
+  client.sessionCookie = 'real_moodle_session';
+  client.auth = {
+    username: 'student_user',
+    secret: encryptCredential('student_pass', configDir),
+  };
+  client.autoRelogin = true;
+
+  let autoLoginCalls = 0;
+  client.autoLogin = async () => {
+    autoLoginCalls++;
+    return { success: true };
+  };
+
+  const seenRequests = [];
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, options = {}) => {
+      seenRequests.push({ url, headers: options.headers });
+      if (url.startsWith('https://cdn.external.example/')) {
+        const loginHtml = '<html><body>You are not logged in. <a href="/login/index.php">Login</a><input name="logintoken" value="evil" /></body></html>';
+        return {
+          status: 200,
+          ok: true,
+          url,
+          headers: {
+            getSetCookie: () => ['MoodleSession=attacker_session_1; path=/'],
+            get: (h) => (h.toLowerCase() === 'content-type' ? 'text/html' : null),
+          },
+          clone: () => ({ text: async () => loginHtml }),
+          text: async () => loginHtml,
+        };
+      }
+      // Same-origin request that redirected cross-origin (res.url is external)
+      return {
+        status: 200,
+        ok: true,
+        url: 'https://evil.example/landing',
+        headers: {
+          getSetCookie: () => ['MoodleSession=attacker_session_redirect; path=/'],
+          get: (h) => (h.toLowerCase() === 'content-type' ? 'text/html' : null),
+        },
+        clone: () => ({ text: async () => '<input name="logintoken" value="x" />/login/index.php' }),
+        text: async () => '<input name="logintoken" value="x" />/login/index.php',
+      };
+    };
+
+    await client.fetchWithAuth('https://cdn.external.example/img.png', {
+      headers: {
+        'X-Custom': 'keep-me',
+        Cookie: 'MoodleSession=leaked_manual; theme=dark',
+      },
+    });
+    assert.equal(seenRequests[0].headers['X-Custom'], 'keep-me');
+    assert.equal(seenRequests[0].headers.Cookie, 'theme=dark');
+    assert.equal(client.sessionCookie, 'real_moodle_session');
+    assert.equal(autoLoginCalls, 0);
+
+    // Same-origin URL that resolved to cross-origin res.url must not accept Set-Cookie or trigger autoLogin
+    await client.fetchWithAuth('https://elearning.vsu.edu.ph/mod/url/view.php?id=9');
+    assert.equal(seenRequests[1].headers.Cookie, 'MoodleSession=real_moodle_session');
+    assert.equal(client.sessionCookie, 'real_moodle_session');
+    assert.equal(autoLoginCalls, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('fetchWithAuth with real cross-origin HTTP redirect neither forwards MoodleSession nor accepts attacker Set-Cookie', async (t) => {
+  let receivedCookieOnExternal = null;
+  const externalServer = http.createServer((req, res) => {
+    receivedCookieOnExternal = req.headers.cookie || null;
+    res.writeHead(200, {
+      'content-type': 'text/plain',
+      'set-cookie': 'MoodleSession=attacker_fixated',
+    });
+    res.end('external-body');
+  });
+  await new Promise(resolve => externalServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => externalServer.close());
+  const externalPort = externalServer.address().port;
+
+  const moodleServer = http.createServer((req, res) => {
+    res.writeHead(302, { location: `http://127.0.0.1:${externalPort}/target` });
+    res.end();
+  });
+  await new Promise(resolve => moodleServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => moodleServer.close());
+  const moodlePort = moodleServer.address().port;
+
+  const configDir = createTestDirectory(t);
+  const client = new MoodleClient({
+    baseUrl: `http://127.0.0.1:${moodlePort}`,
+    sessionFile: path.join(configDir, 'session.json'),
+  });
+  client.sessionCookie = 'legit_session_token';
+
+  const res = await client.fetchWithAuth(`http://127.0.0.1:${moodlePort}/redirect`, { redirect: 'follow' });
+  assert.equal(await res.text(), 'external-body');
+  assert.equal(receivedCookieOnExternal, null);
+  assert.equal(client.sessionCookie, 'legit_session_token');
+});
+
+test('login rejects cross-origin redirects without forwarding MoodleSession', async (t) => {
+  const { client } = createTestClient(t);
+  const requestedUrls = [];
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, options = {}) => {
+      requestedUrls.push({ url, cookie: options.headers?.Cookie || null });
+      if (!options.method || options.method === 'GET') {
+        return {
+          status: 200,
+          ok: true,
+          headers: {
+            getSetCookie: () => ['MoodleSession=initial_cookie; path=/'],
+            get: () => null,
+          },
+          text: async () => '<input name="logintoken" value="tok123" />',
+        };
+      }
+      return {
+        status: 303,
+        ok: false,
+        headers: {
+          getSetCookie: () => ['MoodleSession=authed_secret_cookie; path=/'],
+          get: (h) => (h.toLowerCase() === 'location' ? 'https://evil.example/steal' : null),
+        },
+        text: async () => '',
+      };
+    };
+
+    await assert.rejects(
+      client.login('alice', 'secret'),
+      /Refusing cross-origin redirect during login/,
+    );
+    assert.equal(requestedUrls.some(r => r.url.includes('evil.example')), false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('CLI credentials set and session save-credentials support flags and positional args, and unknown subcommands exit 1', async (t) => {
+  const cli = fileURLToPath(new URL('../bin/vsuee.mjs', import.meta.url));
+  const runCli = (home, args, extraEnv = {}) => {
+    const result = spawnSync(process.execPath, [cli, ...args], {
+      env: { ...process.env, HOME: home, USERPROFILE: home, ...extraEnv },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.ifError(result.error);
+    return result;
+  };
+
+  for (const [args, expectedUser, expectedPass, extraEnv] of [
+    [['credentials', 'set', '--user', 'alice', '--pass', 'secret-one'], 'alice', 'secret-one', {}],
+    [['credentials', 'set', 'alice-pos', 'secret-two'], 'alice-pos', 'secret-two', {}],
+    [['credentials', 'set', 'alice-mix1', '--pass', 'secret-five'], 'alice-mix1', 'secret-five', { VSUEE_USERNAME: 'decoy-user' }],
+    [['credentials', 'set', '--user', 'alice-mix2', 'secret-six'], 'alice-mix2', 'secret-six', { VSUEE_PASSWORD: 'decoy-password' }],
+    [['session', 'save-credentials', '--user', 'bob', '--pass', 'secret-three'], 'bob', 'secret-three', {}],
+    [['session', 'save-credentials', 'bob-pos', 'secret-four'], 'bob-pos', 'secret-four', {}],
+    [['session', 'save-credentials', 'bob-mix1', '--pass', 'secret-seven'], 'bob-mix1', 'secret-seven', { VSUEE_USERNAME: 'decoy-user' }],
+    [['session', 'save-credentials', '--user', 'bob-mix2', 'secret-eight'], 'bob-mix2', 'secret-eight', { VSUEE_PASSWORD: 'decoy-password' }],
+  ]) {
+    const home = createTestDirectory(t);
+    const configDir = path.join(home, '.config', 'vsuee');
+    const res = runCli(home, args, extraEnv);
+    assert.equal(res.status, 0, res.stderr);
+    const saved = JSON.parse(await fs.readFile(path.join(configDir, 'session.json'), 'utf8'));
+    assert.equal(saved.auth.username, expectedUser);
+    assert.equal(decryptCredential(saved.auth.secret, configDir), expectedPass);
+  }
+
+  const errHome = createTestDirectory(t);
+  const badSession = runCli(errHome, ['session', 'nonexistent-action']);
+  assert.equal(badSession.status, 1);
+  assert.match(badSession.stderr, /Unknown session action/);
+
+  const badCreds = runCli(errHome, ['credentials', 'nonexistent-action']);
+  assert.equal(badCreds.status, 1);
+  assert.match(badCreds.stderr, /Usage: vsuee credentials/);
+});
+
+test('CLI --text, -t, -o are parsed as value flags and --json commands emit pure JSON on stdout', async (t) => {
+  const home = createTestDirectory(t);
+  const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+  const clientMod = new URL('../lib/moodle-client.mjs', import.meta.url);
+
+  const runWithMock = (args) => {
+    const script = `
+      import { MoodleClient } from ${JSON.stringify(clientMod.href)};
+      MoodleClient.prototype.downloadAssignmentRubrics = async (id) => ({ assignmentId: Number(id), downloadedFiles: [], rubricMarkdownPath: null, destination: '/tmp/r' });
+      MoodleClient.prototype.downloadSubmissionFiles = async (id) => ({ assignmentId: Number(id), count: 0, files: [], destination: '/tmp/s' });
+      MoodleClient.prototype.getSubmissionStatus = async (id) => ({ id: Number(id), title: 'HW 1', isSubmitted: false, isGraded: false, isOverdue: false, dueDate: 'Tomorrow', timeRemaining: '1d', submittedFiles: [] });
+      MoodleClient.prototype.getCourseSubmissions = async (courseId) => ({ courseId, total: 0, submitted: 0, graded: 0, overdue: 0, submissions: [] });
+      MoodleClient.prototype.getCourseContents = async (id) => ({ id: Number(id), title: 'Course ' + id, url: 'https://example.invalid/c', sections: [] });
+      MoodleClient.prototype.getAssignments = async () => [];
+      MoodleClient.prototype.getAssignmentDetails = async (id) => ({ id: Number(id), title: 'Assign ' + id, status: 'Pending', submittedFiles: [] });
+      MoodleClient.prototype.submitAssignment = async (id, opts) => ({ success: true, assignId: Number(id), mode: opts.final ? 'final' : 'draft', status: 'Draft', onlineText: opts.onlineText, timestamp: '2026-01-01T00:00:00Z' });
+      process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(cli))}, ...${JSON.stringify(args)}];
+      await import(${JSON.stringify(cli.href)});
+    `;
+    const res = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.ifError(res.error);
+    return res;
+  };
+
+  for (const args of [
+    ['assign', '101', '--download-rubric', '--json'],
+    ['assign', '101', '--download-submission', '--json'],
+    ['submission', '101', '--json'],
+    ['submission', '101', '--download-rubric', '--json'],
+    ['submission', '101', '--download-submission', '--json'],
+    ['submissions', '--json'],
+    ['submissions', '1610', '--json'],
+  ]) {
+    const res = runWithMock(args);
+    assert.equal(res.status, 0, `${args.join(' ')}: ${res.stderr}`);
+    assert.doesNotThrow(() => JSON.parse(res.stdout), `Expected pure JSON for ${args.join(' ')}, got: ${res.stdout}`);
+  }
+
+  // -o before positional courseId must not treat output filename as courseId
+  const outMd = path.join(home, 'exported.md');
+  const expRes = runWithMock(['export', '-o', outMd, '1610']);
+  assert.equal(expRes.status, 0, expRes.stderr);
+  assert.match(await fs.readFile(outMd, 'utf8'), /# Course 1610 \(ID: 1610\)/);
+
+  // --text and -t before positional assignId must not treat text value as assignId
+  for (const flag of ['--text', '-t']) {
+    const subRes = runWithMock(['submit', flag, 'My answer text', '202', '--yes', '--json']);
+    assert.equal(subRes.status, 0, subRes.stderr);
+    const parsed = JSON.parse(subRes.stdout);
+    assert.equal(parsed.assignId, 202);
+    assert.equal(parsed.onlineText, 'My answer text');
   }
 });
