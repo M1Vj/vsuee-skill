@@ -15,7 +15,7 @@ import test from "node:test";
 
 import { runScripts } from "../scripts/run-scripts.mjs";
 import { copyPackedTarballExclusive } from "../scripts/npm-pack-tarball.mjs";
-import { resolveProjectPath } from "../scripts/utility.mjs";
+import { getNpmInvocation, resolveProjectPath } from "../scripts/utility.mjs";
 import {
     createIsolatedNpmEnvironment,
     createLocalInstallArguments,
@@ -82,7 +82,8 @@ function createCanonicalEntries(
 test("staged workflow stops after the first failed script", () => {
     const executed = [];
     const exitCode = runScripts(["fail-release-step", "must-not-run"], {
-        spawnSyncImpl(_npm, [, script]) {
+        spawnSyncImpl(_command, args) {
+            const script = args.at(-1);
             executed.push(script);
             return { status: script === "fail-release-step" ? 17 : 0 };
         },
@@ -90,6 +91,27 @@ test("staged workflow stops after the first failed script", () => {
 
     assert.equal(exitCode, 17);
     assert.deepEqual(executed, ["fail-release-step"]);
+});
+
+test("npm invocation keeps Windows stage paths as separate arguments", () => {
+    const nodeExecPath = "C:\\Program Files\\nodejs\\node.exe";
+    const npmExecPath = "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js";
+    const stageArgs = ["pack", "C:\\Temp\\a & b", "--pack-destination", "C:\\Temp\\release work"];
+    for (const args of [stageArgs, ["run", "test:release:local-installation"], ["install", "--offline"]]) {
+        assert.deepEqual(getNpmInvocation(args, { platform: "win32", npmExecPath, nodeExecPath }), {
+            command: nodeExecPath,
+            args: [npmExecPath, ...args],
+        });
+        assert.deepEqual(getNpmInvocation(args, { platform: "linux" }), {
+            command: "npm", args,
+        });
+    }
+    for (const badPath of ["", "npm-cli.js", "C:\\Tools\\npm.cmd", "C:\\Tools\\yarn.js"]) {
+        assert.throws(
+            () => getNpmInvocation(["run", "test"], { platform: "win32", npmExecPath: badPath }),
+            /Run Windows release staging through npm run/,
+        );
+    }
 });
 
 test("publish workflow accepts canonical release tags only", () => {

@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-    getNpmCli,
+    getNpmInvocation,
     getScriptName,
     resolveProjectPath,
 } from "./utility.mjs";
@@ -26,14 +26,15 @@ export function packTarball(inputPath, outputPath) {
     const stagingDirectory = mkdtempSync(path.join(tmpdir(), "vsuee-pack-"));
 
     try {
+        const { command, args } = getNpmInvocation([
+            "pack",
+            resolvedInputPath,
+            "--pack-destination",
+            stagingDirectory,
+        ]);
         const result = spawnSync(
-            getNpmCli(),
-            [
-                "pack",
-                resolvedInputPath,
-                "--pack-destination",
-                stagingDirectory,
-            ],
+            command,
+            args,
             {
                 stdio: "inherit",
             },

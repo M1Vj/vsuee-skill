@@ -5,7 +5,7 @@ import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { getNpmCli } from "../scripts/utility.mjs";
+import { getNpmInvocation } from "../scripts/utility.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -88,9 +88,12 @@ export async function verifyLocalInstallation(packagePathArgument) {
         await writeFile(join(installationDirectory, ".npmrc"), "", "utf8");
         await writeFile(join(installationDirectory, "global.npmrc"), "", "utf8");
 
-        await run(
-            getNpmCli(),
+        const install = getNpmInvocation(
             createLocalInstallArguments(installationDirectory, packagePath),
+        );
+        await run(
+            install.command,
+            install.args,
             {
                 cwd: installationDirectory,
                 env: npmEnvironment,

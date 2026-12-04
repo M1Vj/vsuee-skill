@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { getNpmCli, getScriptName } from "./utility.mjs";
+import { getNpmInvocation, getScriptName } from "./utility.mjs";
 
 export function runScripts(scripts, { spawnSyncImpl = spawnSync } = {}) {
     if (!Array.isArray(scripts) || scripts.length === 0) {
@@ -16,9 +16,10 @@ export function runScripts(scripts, { spawnSyncImpl = spawnSync } = {}) {
             throw new Error(`Invalid npm script name '${script}'.`);
         }
 
+        const { command, args } = getNpmInvocation(["run", script]);
         const result = spawnSyncImpl(
-            getNpmCli(),
-            ["run", script],
+            command,
+            args,
             {
                 stdio: "inherit",
             },
