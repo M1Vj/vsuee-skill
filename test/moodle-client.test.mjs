@@ -873,14 +873,18 @@ test('submitAssignment rejects HTTP 200 Moodle HTML errors, unverified status, a
     /finalization for grading did not complete/,
   );
 
-  // 5. Hidden alert-danger template with &times; button and instructor #intro warning do NOT false-reject valid submission
+  // 5. Hidden alert-danger template with &times; button and instructor #intro warning (including nested divs) do NOT false-reject valid submission
   client.fetchWithAuth = async (url, opts = {}) => {
     if (opts.method === 'POST') {
       return {
         ok: true,
         status: 200,
         text: async () => `
-          <div id="intro"><div class="alert alert-danger">No late submissions!</div><p>Topic: invalidsesskey</p></div>
+          <div id="intro">
+            <div class="no-overflow"><p>Read carefully.</p></div>
+            <div class="alert alert-danger">No late submissions!</div>
+            <p>Topic: invalidsesskey</p>
+          </div>
           <div class="alert alert-danger d-none"><button class="close">&times;</button></div>
         `,
       };
@@ -902,4 +906,42 @@ test('submitAssignment rejects HTTP 200 Moodle HTML errors, unverified status, a
   });
   const validRes = await client.submitAssignment(101, { onlineText: 'hi', final: false });
   assert.equal(validRes.success, true);
+
+  // 6. Visible alert-danger carrying aria-hidden="false" or overflow-hidden MUST still reject
+  client.fetchWithAuth = async (url, opts = {}) => {
+    if (opts.method === 'POST') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => '<div class="alert alert-danger overflow-hidden" aria-hidden="false">File exceeds maximum size.</div>',
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '<form action="/mod/assign/view.php"><input name="sesskey" value="k1" /></form>',
+    };
+  };
+  await assert.rejects(
+    client.submitAssignment(101, { onlineText: 'hi', final: false }),
+    /Moodle rejected submission: File exceeds maximum size/,
+  );
+
+  // 7. Cookie deletion honors RFC 6265 Max-Age precedence over Expires and trailing whitespace
+  assert.equal(
+    client.extractCookieFromResponse({
+      headers: {
+        getSetCookie: () => ['MoodleSession=fresh999; Max-Age=3600 ; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/'],
+      },
+    }),
+    'fresh999',
+  );
+  assert.equal(
+    client.extractCookieFromResponse({
+      headers: {
+        getSetCookie: () => ['MoodleSession=stale000; Max-Age=0 '],
+      },
+    }),
+    null,
+  );
 });
