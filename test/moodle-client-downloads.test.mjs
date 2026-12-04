@@ -1218,13 +1218,18 @@ test('native UTC calendar events keep positive event durations', async () => {
       async getAssignments() { return []; },
     };
     const dest = path.join(dir, 'duration.ics');
-    const { eventCount } = await MoodleClient.prototype.exportCalendarIcs.call(client, dest, { includeAlarms: false });
-    assert.equal(eventCount, cases.length);
+    const { eventCount, skippedUnresolvedCalendarTimes } = await MoodleClient.prototype.exportCalendarIcs.call(client, dest, { includeAlarms: false });
+    assert.equal(skippedUnresolvedCalendarTimes, invalid.length);
+    assert.equal(eventCount, valid.length + 1);
     const ics = await fs.readFile(dest, 'utf8');
     const events = [...ics.matchAll(/^BEGIN:VEVENT\r\n([\s\S]*?)^END:VEVENT\r\n/gm)].map(m => m[1]);
-    assert.equal(events.length, cases.length);
+    assert.equal(events.length, eventCount);
     for (const { label, duration, end, shouldKeepDuration } of cases) {
       const lines = events.find(row => row.startsWith('UID:' + label + '@example.invalid\r\n'))?.split('\r\n');
+      if (!shouldKeepDuration && !end) {
+        assert.equal(lines, undefined, label + ' must not turn into an invented end');
+        continue;
+      }
       assert.ok(lines, label);
       assert.ok(lines.includes('DTSTART:20300101T040000Z'), label);
       const actual = lines.filter(line => line.startsWith('DURATION:'));
@@ -1315,4 +1320,139 @@ test('calendar writer rejects malformed date-only records without timing fallbac
   assert.deepEqual([...result.matchAll(/^UID:(.+)\r?$/gm)].map(m => m[1]), ['valid-date', 'timed']);
   assert.match(result, /DTSTART;VALUE=DATE:20320301\r\nSUMMARY:/);
   assert.match(result, /DTSTART:20300302T120000Z\r\nDTEND:20300302T130000Z\r\n/);
+});
+
+test('native calendar keeps timezone definitions and wall times or admits a timeline fallback', async (t) => {
+  const fixed = 'Asia/Manila', eastern = 'School/Eastern', conflict = 'Fixture/Conflict';
+  const malformed = 'Fixture/Malformed', blank = 'Fixture/Blank', padded = 'Fixture/Padded';
+  const parameterized = 'Fixture/Parameterized', paramConflict = 'Fixture/ParameterConflict';
+  const transitionConflict = 'Fixture/TransitionConflict';
+  const obs = (kind, date, from, to, rule) => [
+    'BEGIN:' + kind, 'DTSTART:' + date, 'TZOFFSETFROM:' + from, 'TZOFFSETTO:' + to,
+    ...(rule ? ['RRULE:' + rule] : []), 'END:' + kind,
+  ];
+  const ph = obs('STANDARD', '19700101T000000', '+0800', '+0800');
+  const winter = obs('STANDARD', '20071104T020000', '-0400', '-0500', 'FREQ=YEARLY;BYMONTH=11;BYDAY=1SU');
+  const summer = obs('DAYLIGHT', '20070311T020000', '-0500', '-0400', 'FREQ=YEARLY;BYMONTH=3;BYDAY=2SU');
+  const zone = (id, ...parts) => ['BEGIN:VTIMEZONE', 'TZID:' + id, ...parts.flat(), 'END:VTIMEZONE'];
+  const withParam = (id) => zone(id, ph).map(line => line === 'TZID:' + id ? 'TZID;X-LABEL="Reference: Campus":' + id : line);
+  const stamp = (field, id, date) => field + ';TZID=' + id + ':' + date;
+  const row = (tz, start, end) => [stamp('DTSTART', tz, start), stamp('DTEND', tz, end)];
+  const cases = [
+    ['ph', row(fixed, '20301212T120000', '20301212T130000')],
+    ['fall', row(eastern, '20071104T013000', '20071104T023000')],
+    ['spring', row(eastern, '20070311T013000', '20070311T033000')],
+    ['gap', [stamp('DTSTART', eastern, '20070311T023000')]],
+    ['mixed', [stamp('DTSTART', fixed, '20301212T120000'), 'DTEND:20301212T050000Z']],
+    ['duration', [stamp('DTSTART', eastern, '20070310T120000'), 'DURATION:P1D']],
+    ['float', ['DTSTART:20300715T090000', 'DTEND:20300715T103000']],
+    ['utc', ['DTSTART:20300715T090000Z', 'DTEND:20300715T103000Z']],
+    ['utc-case', ['DTSTART:20300715t090000z', 'DTEND:20300715t103000z'],
+      ['DTSTART:20300715T090000Z', 'DTEND:20300715T103000Z']],
+    ['utc-open-case', ['DTSTART:20300716t090000z'], ['DTSTART:20300716T090000Z']],
+    ['params', row(parameterized, '20301212T120000', '20301212T130000')],
+    ['date', ['DTSTART;VALUE=DATE:20300715', 'DTEND;VALUE=DATE:20300716']],
+  ];
+  const rejected = [
+    ['771', row('Fixture/Missing', '20300617T090000', '20300617T103000')],
+    ['772', row(conflict, '20300617T090000', '20300617T103000')],
+    ['773', [stamp('DTSTART', fixed, '20300617T090000'), stamp('DTEND', 'Fixture/Missing', '20300617T103000')]],
+    ['774', row(malformed, '20300617T090000', '20300617T103000')],
+    ['775', row(blank, '20300617T090000', '20300617T103000')],
+    ['776', []],
+    ['777', row(padded, '20300617T090000', '20300617T103000')],
+    ['778', row(paramConflict, '20300617T090000', '20300617T103000')],
+    ['779', row(fixed, '20300617T090000', '20300617T090000')],
+    ['780', ['DTSTART:20300715T103000', 'DTEND:20300715T090000']],
+    ['781', row(transitionConflict, '20300617T090000', '20300617T103000')],
+  ];
+  const native = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Offline fixture//EN',
+    ...[...cases, ...rejected].flatMap(([id, timing]) => [
+      'BEGIN:VEVENT', 'UID:' + id + '@example.invalid', 'DTSTAMP:20200101T000000Z',
+      ...timing, 'SUMMARY:Fixture ' + id, 'CATEGORIES:Course ' + (rejected.some(([rejectedId]) => rejectedId === id) ? '9' : '5'), 'END:VEVENT',
+    ]),
+    ...zone(fixed, ph), ...zone(eastern, winter, summer), ...zone('Fixture/Unused', ph),
+    ...zone(conflict, ph), ...zone(conflict, obs('STANDARD', '19700101T000000', '+0700', '+0700')),
+    ...zone(malformed, ph), ...zone(malformed, ['TZID:' + malformed, ...ph]),
+    ...zone(blank, ['TZID:', ...ph]), ...zone(padded + ' ', ph), ...zone(fixed + ' ', ph),
+    ...withParam(parameterized), ...zone(paramConflict, ph), ...withParam(paramConflict),
+    ...zone(transitionConflict, ph, obs('DAYLIGHT', '19700101T000000', '+080000', '+0900')),
+    'END:VCALENDAR', '',
+  ].join('\r\n');
+  const client = {
+    sesskey: 'offline-fixture', baseUrl: 'https://example.invalid',
+    async fetchWithAuth() { return { ok: true, text: async () => native }; },
+    async getTimeline() { return rejected.map(([id]) => ({ id: Number(id), courseid: 9, timestart: '2030-06-17T06:00:00Z', name: 'Fallback ' + id })); },
+    async getAssignments() { return []; },
+  };
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-zone-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, 'zone.ics');
+  const receipt = await MoodleClient.prototype.exportCalendarIcs.call(client, dest, { includeAlarms: false });
+  const result = (await fs.readFile(dest, 'utf8')).replace(/\r\n[ \t]/g, '');
+  const events = [...result.matchAll(/^BEGIN:VEVENT\r\n([\s\S]*?)^END:VEVENT\r\n/gm)].map(m => m[1].split('\r\n'));
+  for (const [id, timing, expected = timing] of cases) {
+    const event = events.find(lines => lines.includes('UID:' + id + '@example.invalid'));
+    assert.deepEqual(event?.filter(s => /^(?:DTSTART|DTEND|DURATION)[:;]/.test(s)), expected, id);
+  }
+  for (const [id] of rejected) {
+    assert.ok(!events.some(lines => lines.includes('UID:' + id + '@example.invalid')), id);
+    const fallback = events.find(lines => lines.includes('UID:vsuee-timeline-' + id + '@elearning.vsu.edu.ph'));
+    assert.ok(fallback?.includes('DTSTART:20300617T060000Z'), id + ' fallback');
+  }
+  assert.equal(receipt.eventCount, cases.length + rejected.length);
+  assert.equal(receipt.skippedUnresolvedCalendarTimes, rejected.length);
+  assert.equal(events.length, receipt.eventCount);
+  const zones = [...result.matchAll(/^BEGIN:VTIMEZONE\r\n([\s\S]*?)^END:VTIMEZONE\r\n/gm)].map(m => m[1]);
+  assert.equal(zones.length, 3, 'only used, uniquely defined timezone blocks are included');
+  const scoped = await MoodleClient.prototype.exportCalendarIcs.call(client, path.join(dir, 'course.ics'), {
+    courseId: 5, includeAlarms: false,
+  });
+  assert.equal(scoped.eventCount, cases.length);
+  assert.equal(scoped.skippedUnresolvedCalendarTimes, undefined, 'other courses do not affect warning counts');
+  for (const [id, parts] of [[fixed, [ph]], [eastern, [winter, summer]], [parameterized, [ph]]]) {
+    const matched = zones.filter(z => z.split('\r\n').includes('TZID:' + id));
+    assert.equal(matched.length, 1, id);
+    for (const part of parts) {
+      const section = matched[0].split(part[0] + '\r\n')[1]?.split(part.at(-1) + '\r\n')[0];
+      for (const field of part.slice(1, -1)) assert.ok(section?.split('\r\n').includes(field), id + ' ' + field);
+    }
+  }
+});
+
+test('calendar CLI reports unresolved native time without mixing JSON and warnings', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-unresolved-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const fixture = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Offline fixture//EN',
+    'BEGIN:VEVENT', 'UID:unfinished@example.invalid', 'DTSTAMP:20200101T000000Z',
+    'DTSTART;TZID=Fixture/Missing:20300617T090000', 'SUMMARY:Unavailable rule', 'END:VEVENT',
+    'END:VCALENDAR', '',
+  ].join('\r\n');
+  const setup = `
+    import { MoodleClient } from './lib/moodle-client.mjs';
+    globalThis.fetch = () => { throw new Error('Unexpected external fetch'); };
+    const exportCalendarIcs = MoodleClient.prototype.exportCalendarIcs;
+    MoodleClient.prototype.exportCalendarIcs = (dest, options) => exportCalendarIcs.call({
+      sesskey: 'offline-fixture', baseUrl: 'https://example.invalid',
+      fetchWithAuth: async () => ({ ok: true, text: async () => dest.includes('malformed')
+        ? ${JSON.stringify(fixture.replace('END:VEVENT', 'END:VTODO'))} : ${JSON.stringify(fixture)} }),
+      getTimeline: async () => [], getAssignments: async () => [],
+    }, dest, options);
+    process.argv = [process.execPath, 'bin/vsuee.mjs', 'calendar',
+      '--no-assignments', '--export', ...process.argv.slice(1)];
+    await import('./bin/vsuee.mjs');
+  `;
+  const json = runVsueeCliFixture(dir, setup, [path.join(dir, 'machine.ics'), '--json']);
+  assert.equal(json.status, 0, json.stderr);
+  assert.equal(json.stderr, '');
+  assert.equal(JSON.parse(json.stdout).skippedUnresolvedCalendarTimes, 1);
+  const human = runVsueeCliFixture(dir, setup, [path.join(dir, 'human.ics')]);
+  assert.equal(human.status, 0, human.stderr);
+  assert.match(human.stderr, /Skipped 1 native calendar event/);
+  const malformed = runVsueeCliFixture(dir, setup, [path.join(dir, 'malformed.ics'), '--json']);
+  assert.equal(malformed.status, 0, malformed.stderr);
+  assert.equal(malformed.stderr, '');
+  assert.equal(JSON.parse(malformed.stdout).nativeCalendarMalformed, true);
 });

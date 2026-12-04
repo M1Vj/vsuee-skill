@@ -14,6 +14,7 @@ export const EXPECTED_PACKAGE_FILES = Object.freeze([
     "package/README.md",
     "package/skills/vsuee/SKILL.md",
     "package/lib/browser-runner.mjs",
+    "package/lib/calendar-timezone.mjs",
     "package/lib/moodle-client.mjs",
     "package/lib/sync-manager.mjs",
     "package/bin/vsuee.mjs",

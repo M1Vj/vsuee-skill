@@ -759,6 +759,12 @@ async function main() {
           if (isJson) {
             console.log(JSON.stringify(res, null, 2));
           } else {
+            if (res.nativeCalendarMalformed) {
+              console.warn('The native calendar was malformed. Only synthesized schedule rows were exported.');
+            }
+            if (res.skippedUnresolvedCalendarTimes) {
+              console.warn(`Skipped ${res.skippedUnresolvedCalendarTimes} native calendar event(s) with unresolved time information.`);
+            }
             console.log(`\n======================================================`);
             console.log(` [✔] Calendar Export Succeeded`);
             console.log(` Saved File:   ${res.savedPath}`);
