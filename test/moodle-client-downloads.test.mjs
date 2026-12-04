@@ -1250,6 +1250,9 @@ test('native all-day calendar events retain civil dates and exclusive ends', asy
       ['DTSTART:20300228T000000Z', 'DTEND:20300228T010000Z']],
     ['hours', 'DTSTART;VALUE=DATE:20300302', ['DURATION:PT24H'], null],
     ['bad-end', 'DTSTART;VALUE=DATE:20300302', ['DTEND;VALUE=DATE:20300302'], null],
+    ['backward', 'DTSTART;VALUE=DATE:20300302', ['DTEND;VALUE=DATE:20300301'], null],
+    ['end-untyped', 'DTSTART;VALUE=DATE:20300302', ['DTEND:20300303'], null],
+    ['end-timed', 'DTSTART;VALUE=DATE:20300302', ['DTEND:20300303T000000Z'], null],
     ['777', 'DTSTART;VALUE=DATE:20300229', [], null],
   ];
   // Compare Gregorian boundary dates with an independent UTC round-trip.
@@ -1297,4 +1300,19 @@ test('native all-day calendar events retain civil dates and exclusive ends', asy
   const expectedCount = cases.filter(([, , , expected]) => expected !== null).length + 1;
   assert.equal(eventCount, expectedCount);
   assert.equal(rows.length, expectedCount);
+});
+
+test('calendar writer rejects malformed date-only records without timing fallbacks', () => {
+  const events = [
+    { uid: 'bad-date', nativeDate: true, dtstart: '20300229' },
+    { uid: 'missing-date', nativeDate: true },
+    { uid: 'bad-end', nativeDate: true, dtstart: '20300302', dtend: '20300301' },
+    { uid: 'bad-duration', nativeDate: true, dtstart: '20300302', nativeDuration: 'PT2H' },
+    { uid: 'valid-date', nativeDate: true, dtstart: '20320301' },
+    { uid: 'timed', dtstart: '20300302T120000Z', dtend: '20300302T130000Z' },
+  ];
+  const result = generateIcsCalendar(events, { includeAlarms: false });
+  assert.deepEqual([...result.matchAll(/^UID:(.+)\r?$/gm)].map(m => m[1]), ['valid-date', 'timed']);
+  assert.match(result, /DTSTART;VALUE=DATE:20320301\r\nSUMMARY:/);
+  assert.match(result, /DTSTART:20300302T120000Z\r\nDTEND:20300302T130000Z\r\n/);
 });
