@@ -1326,6 +1326,7 @@ test('native calendar keeps timezone definitions and wall times or admits a time
   const fixed = 'Asia/Manila', eastern = 'School/Eastern', conflict = 'Fixture/Conflict';
   const malformed = 'Fixture/Malformed', blank = 'Fixture/Blank', padded = 'Fixture/Padded';
   const parameterized = 'Fixture/Parameterized', paramConflict = 'Fixture/ParameterConflict';
+  const transitionConflict = 'Fixture/TransitionConflict';
   const obs = (kind, date, from, to, rule) => [
     'BEGIN:' + kind, 'DTSTART:' + date, 'TZOFFSETFROM:' + from, 'TZOFFSETTO:' + to,
     ...(rule ? ['RRULE:' + rule] : []), 'END:' + kind,
@@ -1363,6 +1364,7 @@ test('native calendar keeps timezone definitions and wall times or admits a time
     ['778', row(paramConflict, '20300617T090000', '20300617T103000')],
     ['779', row(fixed, '20300617T090000', '20300617T090000')],
     ['780', ['DTSTART:20300715T103000', 'DTEND:20300715T090000']],
+    ['781', row(transitionConflict, '20300617T090000', '20300617T103000')],
   ];
   const native = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Offline fixture//EN',
@@ -1375,6 +1377,7 @@ test('native calendar keeps timezone definitions and wall times or admits a time
     ...zone(malformed, ph), ...zone(malformed, ['TZID:' + malformed, ...ph]),
     ...zone(blank, ['TZID:', ...ph]), ...zone(padded + ' ', ph), ...zone(fixed + ' ', ph),
     ...withParam(parameterized), ...zone(paramConflict, ph), ...withParam(paramConflict),
+    ...zone(transitionConflict, ph, obs('DAYLIGHT', '19700101T000000', '+080000', '+0900')),
     'END:VCALENDAR', '',
   ].join('\r\n');
   const client = {
