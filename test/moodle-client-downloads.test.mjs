@@ -1962,3 +1962,35 @@ test('calendar export retains valid structured timeline siblings with unreadable
     await fs.rm(scratch, { recursive: true, force: true });
   }
 });
+
+test('calendar export skips timeline rows outside four-digit dates before reserving IDs', async () => {
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-year-'));
+  try {
+    const out = path.join(scratch, 'calendar.ics');
+    const client = {
+      baseUrl: 'https://moodle.example.invalid',
+      getTimeline: MoodleClient.prototype.getTimeline,
+      async callAjax() {
+        return { events: [
+          { id: 11, name: 'Start outside range', timestart: 253402300800 },
+          { id: 12, name: 'End outside range', timestart: 253402297200 },
+          { id: 11, name: 'Valid sibling', timestart: 1788753600 },
+          { id: 13, name: 'Last representable start', timestart: 253402297199 },
+          { id: 14, name: 'Short year', timestart: -30641760000 },
+        ] };
+      },
+      async fetchWithAuth() {
+        assert.fail('structured timeline must not fall back');
+      },
+    };
+    const result = await MoodleClient.prototype.exportCalendarIcs.call(client, out, { includeAssignments: false });
+    const ics = await fs.readFile(out, 'utf8');
+    assert.equal(result.eventCount, 2);
+    assert.equal(result.skippedUnresolvedCalendarTimes, 3);
+    assert.match(ics, /SUMMARY:Valid sibling\r\n/);
+    assert.match(ics, /DTSTART:99991231T225959Z\r\nDTEND:99991231T235959Z\r\n/);
+    assert.doesNotMatch(ics, /Start outside range|End outside range|Short year/);
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+});
