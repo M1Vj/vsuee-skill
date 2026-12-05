@@ -1453,7 +1453,7 @@ test('calendar CLI reports unresolved native time without mixing JSON and warnin
   assert.equal(JSON.parse(json.stdout).skippedUnresolvedCalendarTimes, 1);
   const human = runVsueeCliFixture(dir, setup, [path.join(dir, 'human.ics')]);
   assert.equal(human.status, 0, human.stderr);
-  assert.match(human.stderr, /Skipped 1 native calendar event/);
+  assert.match(human.stderr, /Skipped 1 calendar event/);
   const malformed = runVsueeCliFixture(dir, setup, [path.join(dir, 'malformed.ics'), '--json']);
   assert.equal(malformed.status, 0, malformed.stderr);
   assert.equal(malformed.stderr, '');
@@ -1904,4 +1904,93 @@ test('iCalendar export preserves native \\n escapes without double-escaping and 
   const written = await fs.readFile(outIcs, 'utf8');
   assert.match(written, /DESCRIPTION:Line 1\\nLine 2\\\\end/);
   assert.doesNotMatch(written, /DESCRIPTION:Line 1\\\\n/);
+});
+
+test('calendar export does not invent dates for undated or unreadable timeline rows', async () => {
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-timeline-'));
+  try {
+    const out = path.join(scratch, 'calendar.ics');
+    const client = {
+      getTimeline: async () => [
+        { id: 7, name: 'Missing timestamp' },
+        { id: 8, name: 'Unreadable timestamp', timestart: 'Unknown' },
+        { id: 8, name: 'Verified start', timestart: '2026-12-05T04:00:00Z' },
+      ],
+    };
+    const result = await MoodleClient.prototype.exportCalendarIcs.call(client, out, { includeAssignments: false });
+    const ics = await fs.readFile(out, 'utf8');
+    assert.equal(result.eventCount, 1);
+    assert.equal(result.skippedUnresolvedCalendarTimes, 2);
+    assert.match(ics, /SUMMARY:Verified start\r\n/);
+    assert.match(ics, /DTSTART:20261205T040000Z\r\nDTEND:20261205T050000Z\r\n/);
+    assert.doesNotMatch(ics, /Missing timestamp|Unreadable timestamp/);
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test('calendar export retains valid structured timeline siblings with unreadable timestamps', async () => {
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-raw-timeline-'));
+  let fallbackCalls = 0;
+  try {
+    const out = path.join(scratch, 'calendar.ics');
+    const client = {
+      baseUrl: 'https://moodle.example.invalid',
+      getTimeline: MoodleClient.prototype.getTimeline,
+      async callAjax(method) {
+        assert.equal(method, 'core_calendar_get_action_events_by_timesort');
+        return { events: [
+          { id: 7, name: 'Missing raw timestamp' },
+          { id: 8, name: 'Unreadable raw timestamp', timestart: 'Unknown' },
+          { id: 8, name: 'Verified raw start', timestart: String(Date.parse('2026-12-05T04:00:00Z') / 1000) },
+        ] };
+      },
+      async fetchWithAuth() {
+        fallbackCalls++;
+        return { ok: true, text: async () => '' };
+      },
+    };
+    const result = await MoodleClient.prototype.exportCalendarIcs.call(client, out, { includeAssignments: false });
+    assert.equal(fallbackCalls, 0);
+    assert.equal(result.skippedUnresolvedCalendarTimes, 2);
+    assert.equal(result.eventCount, 1);
+    const ics = await fs.readFile(out, 'utf8');
+    assert.match(ics, /SUMMARY:Verified raw start\r\n/);
+    assert.match(ics, /DTSTART:20261205T040000Z\r\nDTEND:20261205T050000Z\r\n/);
+    assert.doesNotMatch(ics, /Missing raw timestamp|Unreadable raw timestamp/);
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test('calendar export skips timeline rows outside four-digit dates before reserving IDs', async () => {
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-year-'));
+  try {
+    const out = path.join(scratch, 'calendar.ics');
+    const client = {
+      baseUrl: 'https://moodle.example.invalid',
+      getTimeline: MoodleClient.prototype.getTimeline,
+      async callAjax() {
+        return { events: [
+          { id: 11, name: 'Start outside range', timestart: 253402300800 },
+          { id: 12, name: 'End outside range', timestart: 253402297200 },
+          { id: 11, name: 'Valid sibling', timestart: 1788753600 },
+          { id: 13, name: 'Last representable start', timestart: 253402297199 },
+          { id: 14, name: 'Short year', timestart: -30641760000 },
+        ] };
+      },
+      async fetchWithAuth() {
+        assert.fail('structured timeline must not fall back');
+      },
+    };
+    const result = await MoodleClient.prototype.exportCalendarIcs.call(client, out, { includeAssignments: false });
+    const ics = await fs.readFile(out, 'utf8');
+    assert.equal(result.eventCount, 2);
+    assert.equal(result.skippedUnresolvedCalendarTimes, 3);
+    assert.match(ics, /SUMMARY:Valid sibling\r\n/);
+    assert.match(ics, /DTSTART:99991231T225959Z\r\nDTEND:99991231T235959Z\r\n/);
+    assert.doesNotMatch(ics, /Start outside range|End outside range|Short year/);
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
 });
