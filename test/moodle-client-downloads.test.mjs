@@ -1928,3 +1928,37 @@ test('calendar export does not invent dates for undated or unreadable timeline r
     await fs.rm(scratch, { recursive: true, force: true });
   }
 });
+
+test('calendar export retains valid structured timeline siblings with unreadable timestamps', async () => {
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-raw-timeline-'));
+  let fallbackCalls = 0;
+  try {
+    const out = path.join(scratch, 'calendar.ics');
+    const client = {
+      baseUrl: 'https://moodle.example.invalid',
+      getTimeline: MoodleClient.prototype.getTimeline,
+      async callAjax(method) {
+        assert.equal(method, 'core_calendar_get_action_events_by_timesort');
+        return { events: [
+          { id: 7, name: 'Missing raw timestamp' },
+          { id: 8, name: 'Unreadable raw timestamp', timestart: 'Unknown' },
+          { id: 8, name: 'Verified raw start', timestart: String(Date.parse('2026-12-05T04:00:00Z') / 1000) },
+        ] };
+      },
+      async fetchWithAuth() {
+        fallbackCalls++;
+        return { ok: true, text: async () => '' };
+      },
+    };
+    const result = await MoodleClient.prototype.exportCalendarIcs.call(client, out, { includeAssignments: false });
+    assert.equal(fallbackCalls, 0);
+    assert.equal(result.skippedUnresolvedCalendarTimes, 2);
+    assert.equal(result.eventCount, 1);
+    const ics = await fs.readFile(out, 'utf8');
+    assert.match(ics, /SUMMARY:Verified raw start\r\n/);
+    assert.match(ics, /DTSTART:20261205T040000Z\r\nDTEND:20261205T050000Z\r\n/);
+    assert.doesNotMatch(ics, /Missing raw timestamp|Unreadable raw timestamp/);
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+});
