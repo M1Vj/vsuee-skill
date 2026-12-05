@@ -783,7 +783,7 @@ async function main() {
               console.warn('The native calendar was malformed. Only synthesized schedule rows were exported.');
             }
             if (res.skippedUnresolvedCalendarTimes) {
-              console.warn(`Skipped ${res.skippedUnresolvedCalendarTimes} native calendar event(s) with unresolved time information.`);
+              console.warn(`Skipped ${res.skippedUnresolvedCalendarTimes} calendar event(s) with unresolved time information.`);
             }
             console.log(`\n======================================================`);
             console.log(` [✔] Calendar Export Succeeded`);
