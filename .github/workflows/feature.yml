@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -57,6 +61,7 @@ jobs:
           if-no-files-found: error
 
   verify-windows-release-staging:
+    if: github.event_name != 'pull_request'
     name: Verify offline release staging on Windows
     runs-on: windows-latest
     steps:
@@ -79,25 +84,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            node-version: '18'
-            package-manager: npm
-          - os: ubuntu-latest
-            node-version: '22'
-            package-manager: pnpm
-          - os: macos-latest
-            node-version: '18'
-            package-manager: yarn
-          - os: macos-latest
-            node-version: '22'
-            package-manager: bun
-          - os: windows-latest
-            node-version: '18'
-            package-manager: npm
-          - os: windows-latest
-            node-version: '22'
-            package-manager: pnpm
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+            && '[{"os":"ubuntu-latest","node-version":"22","package-manager":"pnpm"}]'
+            || '[
+              {"os":"ubuntu-latest","node-version":"18","package-manager":"npm"},
+              {"os":"ubuntu-latest","node-version":"22","package-manager":"pnpm"},
+              {"os":"macos-latest","node-version":"18","package-manager":"yarn"},
+              {"os":"macos-latest","node-version":"22","package-manager":"bun"},
+              {"os":"windows-latest","node-version":"18","package-manager":"npm"},
+              {"os":"windows-latest","node-version":"22","package-manager":"pnpm"}
+            ]') }}
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -195,22 +192,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            node-version: '18'
-            package-manager: npm
-          - os: macos-latest
-            node-version: '22'
-            package-manager: npm
-          - os: windows-latest
-            node-version: '18'
-            package-manager: npm
-          - os: ubuntu-latest
-            node-version: '22'
-            package-manager: yarn
-          - os: macos-latest
-            node-version: '22'
-            package-manager: bun
+        include: >-
+          ${{ fromJSON(github.event_name == 'pull_request'
+            && '[{"os":"ubuntu-latest","node-version":"18","package-manager":"npm"}]'
+            || '[
+              {"os":"ubuntu-latest","node-version":"18","package-manager":"npm"},
+              {"os":"macos-latest","node-version":"22","package-manager":"npm"},
+              {"os":"windows-latest","node-version":"18","package-manager":"npm"},
+              {"os":"ubuntu-latest","node-version":"22","package-manager":"yarn"},
+              {"os":"macos-latest","node-version":"22","package-manager":"bun"}
+            ]') }}
 
     runs-on: ${{ matrix.os }}
     steps:
