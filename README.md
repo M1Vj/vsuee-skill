@@ -274,14 +274,15 @@ Sync and watch serialize updates to one local snapshot directory. If an update i
 ## Common Workflows & Runbooks
 
 ### 1. Catching Last-Minute Instructor Uploads
-Instructors frequently upload lecture notes or problem sets right before class:
-```bash
-# 1. Check for differences
-vsuee sync
+Run `vsuee sync` once to establish a baseline if you have no snapshot yet.
+Later, use `vsuee sync --download-new` to check and download newly detected files
+in one run.
 
-# 2. If new files were found, download them automatically
-vsuee sync --download-new
-```
+If you want to preview changes before deciding, use `vsuee diff --live`. It
+contacts the portal without replacing the saved snapshot. A plain `vsuee sync`
+advances the snapshot, so a second sync may no longer see the same files as new.
+If you already synced, use the course’s `vsuee download <course-id>` command
+or use the file link if it appears in the change report.
 
 ### 2. Exporting Deadlines to Apple or Google Calendar
 ```bash
