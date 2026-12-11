@@ -133,12 +133,17 @@ Course snapshots and diff baselines live at:
 
 ### 1. Catching Last-Minute Instructor Uploads ("Did the professor post anything?")
 VSU instructors frequently update Moodle right before class or during exam week:
-1. Run `vsuee sync` or `vsuee diff --live`.
+1. If no snapshot exists, run `vsuee sync` once to establish a baseline.
+   To preview later changes without replacing that snapshot, run `vsuee diff --live`.
 2. Inspect the categorized output:
    - **Deadlines Changed**: Highlights any due date extensions or moved deadlines.
    - **New Lessons Added**: Shows newly uploaded lecture notes, problem sets, or slides.
    - **Unhidden Content**: Flags sections or modules that the instructor previously concealed and just revealed.
-3. If new files were added and you want them locally, run `vsuee sync --download-new`.
+3. If new files were added and the user wants them locally, run
+   `vsuee sync --download-new`. To skip the preview, use this command directly
+   after the baseline exists. Do not run plain `vsuee sync` first: it advances the
+   snapshot and those files may no longer count as new. If already synced, use
+   `vsuee download <course-id>` or use the file link if it appears in the change report.
 
 ### 2. Checking Deadlines, Calendar Schedule & Exporting to iCalendar (.ics)
 When the user asks "what's due soon?", "do I have any homework?", "check my upcoming deadlines", or wants to export their schedule to Apple/Google Calendar:
