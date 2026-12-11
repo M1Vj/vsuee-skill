@@ -1721,3 +1721,90 @@ test('SyncManager rejects non-numeric courseId and sync aborts in-flight fetches
   assert.notEqual(res.status, 0);
   assert.match(res.stderr, /SIGNAL_ABORTED/);
 });
+
+test('automatic download failures are visible without printing private details', async (t) => {
+  const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url).href;
+  const syncUrl = new URL('../lib/sync-manager.mjs', import.meta.url).href;
+  const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url).href;
+
+  const run = (command, files, extra = []) => {
+    const summary = { downloaded: files.filter(file => !Object.hasOwn(file, 'error') && !file.skipped).length, files };
+    const script = `
+      import assert from 'node:assert/strict';
+      import { SyncManager } from ${JSON.stringify(syncUrl)};
+      import { MoodleClient } from ${JSON.stringify(clientUrl)};
+      let requests = 0;
+      globalThis.fetch = () => { requests++; throw new Error('Unexpected network access'); };
+      MoodleClient.prototype.init = async () => {};
+      MoodleClient.prototype.ensureAuthenticated = async () => {};
+      let saves = 0;
+      let downloads = 0;
+      SyncManager.prototype.withSnapshotWriter = async fn => fn(async () => { saves++; });
+      SyncManager.prototype.getLatestSnapshot = async () => ({ timestamp: 'before' });
+      SyncManager.prototype.buildSnapshot = async () => ({ timestamp: 'after' });
+      SyncManager.prototype.diffSnapshots = () => ({ hasChanges: true, totalChangeCount: 1 });
+      SyncManager.prototype.formatDiffReport = () => 'Course materials changed.';
+      SyncManager.prototype.autoDownloadNewMaterials = async () => {
+        downloads++;
+        return ${JSON.stringify(summary)};
+      };
+      process.on('beforeExit', () => {
+        assert.equal(saves, 1);
+        assert.equal(downloads, 1);
+        assert.equal(requests, 0);
+      });
+      process.argv = [process.execPath, 'vsuee', ...${JSON.stringify([
+        command, '--download-new', '--no-notify', ...(command === 'watch' ? ['--once'] : []), ...extra,
+      ])}];
+      await import(${JSON.stringify(cliUrl)});
+    `;
+    const env = { ...process.env };
+    delete env.NODE_OPTIONS;
+    delete env.NODE_TEST_CONTEXT;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env, encoding: 'utf8', timeout: 10_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    return result;
+  };
+
+  const failed = {
+    module: 'fixture-private-name',
+    error: 'fixture-private-url',
+    path: 'fixture-private-path',
+  };
+  const success = { module: 'Lecture.pdf', course: 'Sample Course' };
+  const skipped = { module: 'Already downloaded.pdf', skipped: true };
+
+  for (const command of ['sync', 'watch']) {
+    for (const [label, files, count] of [
+      ['all failed', [failed], 1],
+      ['mixed results', [success, failed, failed, skipped], 2],
+      ['already present', [skipped], 0],
+      ['nothing to download', [], 0],
+    ]) {
+      await t.test(`${command}: ${label}`, () => {
+        const result = run(command, files);
+        if (count) {
+          assert.match(result.stderr, new RegExp(`${count} course file`));
+          assert.match(result.stderr, /vsuee download <course-id>/);
+        } else {
+          assert.doesNotMatch(result.stderr, /did not download/);
+        }
+        if (label === 'mixed results') {
+          assert.match(result.stdout, /Auto-downloaded 1/);
+        }
+        assert.doesNotMatch(result.stdout + result.stderr, /fixture-private-/);
+      });
+    }
+  }
+
+  await t.test('sync JSON is unchanged and has no text warning', () => {
+    const result = run('sync', [failed], ['--json']);
+    assert.deepEqual(JSON.parse(result.stdout), {
+      hasChanges: true, totalChangeCount: 1, autoDownload: { downloaded: 0, files: [failed] },
+    });
+    assert.doesNotMatch(result.stderr, /did not download/);
+  });
+});
