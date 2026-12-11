@@ -281,8 +281,13 @@ in one run.
 If you want to preview changes before deciding, use `vsuee diff --live`. It
 contacts the portal without replacing the saved snapshot. A plain `vsuee sync`
 advances the snapshot, so a second sync may no longer see the same files as new.
-If you already synced, use the course’s `vsuee download <course-id>` command
-or use the file link if it appears in the change report.
+If you already synced or saw a warning that automatic downloads failed, use
+`vsuee courses --search "CSci 144"` with your own course code. Copy the number
+labeled `ID` for the matching course, then use it in
+`vsuee download <course-id>`. This retries the course materials, not just the
+failed file. To keep the retry separate from existing downloads, add
+`--dest ~/Downloads/VSUEE-retry` and choose a folder you haven't used before.
+If the change report includes the file link you need, you can use it instead.
 
 ### 2. Exporting Deadlines to Apple or Google Calendar
 ```bash
