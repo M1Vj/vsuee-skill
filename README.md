@@ -330,18 +330,24 @@ vsuee daemon status
 
 ## Development & Testing
 
-The test suite contains 72 tests covering authentication, session auto-relogin, course parsing, module reading, parallel downloads, calendar .ics generation, assignment submissions, snapshot diffing, and browser screenshots.
+Start with the offline unit suite. It uses mock data and does not need portal
+credentials. The `npm test` and `npm run test:unit` commands run the same suite.
 
 ```bash
-# Run unit tests (offline, no network or credentials needed)
-npm run test:unit
-
-# Run full test suite (includes live integration tests when authenticated)
+# Offline unit tests
 npm test
 
-# Run live integration tests against portal
+# All test files; live integration stays off unless explicitly enabled
+npm run test:all
+
+# Opt in to live portal checks with an active saved session
 npm run test:live
 ```
+
+Use the live command only when you intend to contact the university portal.
+Without `VSUEE_LIVE_TEST=1`, the integration file does not load a session or
+check the portal. Setting `VSUEE_SKIP_LIVE=1` keeps it offline even if
+`VSUEE_LIVE_TEST=1` is set.
 
 ---
 
