@@ -170,6 +170,14 @@ function escapeXml(value) {
     .replace(/'/g, '&apos;');
 }
 
+function reportAutoDownloadFailures(summary) {
+  const failed = summary?.files.filter(file => Object.hasOwn(file, 'error')).length ?? 0;
+  if (failed > 0) {
+    const files = failed === 1 ? 'file' : 'files';
+    console.error(`${failed} course ${files} did not download. To try again, run vsuee download <course-id>.`);
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
 
@@ -1598,6 +1606,7 @@ async function main() {
               console.log(JSON.stringify({ ...diffResult, autoDownload: downloadSummary }, null, 2));
             } else {
               console.log(sm.formatDiffReport(diffResult, { context: 'sync' }));
+              reportAutoDownloadFailures(downloadSummary);
               if (downloadSummary && downloadSummary.downloaded > 0) {
                 console.log(`📥 Auto-downloaded ${downloadSummary.downloaded} new file(s) to ${dest || '~/Downloads/VSUEE'}:`);
                 for (const f of downloadSummary.files) {
@@ -1714,6 +1723,7 @@ async function main() {
                   const dl = await sm.autoDownloadNewMaterials(client, diffResult, dest);
                   waitingForNetwork = false;
                   if (!running) return;
+                  reportAutoDownloadFailures(dl);
                   if (dl.downloaded > 0) {
                     console.log(`📥 Auto-downloaded ${dl.downloaded} new file(s).\n`);
                   }
