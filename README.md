@@ -300,15 +300,23 @@ vsuee download 1610 --type pdf --dest ~/Documents/CSci144 -c 4
 vsuee download 1610 --type pptx --dest ~/Documents/CSci144 -c 4
 ```
 
-### 4. Background Monitoring Daemon
-Keep your local course mirror updated 24/7 without terminal windows:
+### 4. Background Monitoring on macOS
+The Mac’s LaunchAgent runs without an open terminal while the Mac is awake and
+you’re signed in to your Mac account. Keep your VSUEE session and network working.
+This is not a cloud watcher and does not check while the Mac is off or signed out.
+See [Apple’s LaunchAgent guide](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html).
+
 ```bash
 # Check every 15 minutes, download new files, and trigger macOS desktop notifications
 vsuee daemon install --interval 15 --download-new
 
-# Check status anytime
+# Check whether the agent is loaded
 vsuee daemon status
 ```
+
+On Windows or Linux, use `vsuee watch --interval 15` in an open terminal.
+Press `Ctrl+C` to stop, or use `vsuee watch --once` for a single check.
+Add `--download-new` only if you want the watcher to download detected files.
 
 ---
 
