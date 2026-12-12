@@ -872,10 +872,8 @@ async function main() {
         let assigns = await client.getAssignments(courseId);
 
         if (pendingOnly) {
-          assigns = assigns.filter(a =>
-            !a.submissionStatus.toLowerCase().includes('submitted') &&
-            !a.submissionStatus.toLowerCase().includes('graded')
-          );
+          // Moodle includes "submitted" in unfinished statuses such as "Draft (not submitted)".
+          assigns = assigns.filter(a => !/^(?:submitted|graded)\b/i.test(a.submissionStatus.trim()));
         }
 
         if (isJson) {

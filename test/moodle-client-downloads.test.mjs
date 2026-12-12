@@ -581,6 +581,50 @@ function runVsueeCliFixture(home, setup, args) {
   return output;
 }
 
+test('assignments --pending keeps drafts and unsubmitted work visible', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-pending-cli-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const fixtures = [
+    ['Draft outline', 'Draft (not submitted)'],
+    ['Open report', 'Not submitted yet'],
+    ['Practice set', 'No attempt'],
+    ['Reading notes', 'No submission'],
+    ['Revision', 'Reopened'],
+    ['Turned in', 'Submitted for grading'],
+    ['Scored work', 'Graded'],
+  ];
+  const rows = fixtures.map(([name, status], index) =>
+    `<tr><td>Week 1</td><td><a href="/mod/assign/view.php?id=${100 + index}">${name}</a></td>` +
+    `<td>No due date</td><td>${status}</td><td>-</td></tr>`
+  ).join('');
+  const setup = `
+    import assert from 'node:assert/strict';
+    import { MoodleClient } from './lib/moodle-client.mjs';
+    globalThis.fetch = () => { throw new Error('Unexpected external fetch'); };
+    MoodleClient.prototype.fetchWithAuth = async function (url) {
+      assert.equal(new URL(url).pathname, '/mod/assign/index.php');
+      assert.equal(new URL(url).searchParams.get('id'), '7');
+      return { ok: true, text: async () => ${JSON.stringify(`<table>${rows}</table>`)} };
+    };
+    process.argv = [process.execPath, 'bin/vsuee.mjs', 'assignments', '--course', '7', ...process.argv.slice(1)];
+    await import('./bin/vsuee.mjs');
+  `;
+  const run = (flags) => {
+    const out = runVsueeCliFixture(dir, setup, flags);
+    assert.equal(out.status, 0, out.stderr);
+    assert.equal(out.stderr, '');
+    return out.stdout;
+  };
+
+  // The unfiltered listing remains a complete, unchanged record of statuses.
+  assert.deepEqual(JSON.parse(run(['--json'])).map(a => [a.name, a.submissionStatus]), fixtures);
+  assert.deepEqual(JSON.parse(run(['--pending', '--json'])).map(a => [a.name, a.submissionStatus]), fixtures.slice(0, 5));
+  const text = run(['--pending']);
+  assert.match(text, /Assignments \(5 pending\)/);
+  for (const [name] of fixtures.slice(0, 5)) assert.ok(text.includes(name), name);
+  for (const [name] of fixtures.slice(5)) assert.ok(!text.includes(name), name);
+});
+
 test('calendar CLI export writes one JSON document and retains human progress', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-cli-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
