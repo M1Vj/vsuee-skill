@@ -869,7 +869,7 @@ async function main() {
       case 'assignments': {
         const courseId = getArg('--course');
         const pendingOnly = args.includes('--pending');
-        let assigns = await client.getAssignments(courseId);
+        let assigns = await client.getAssignments(courseId, { alignListingColumns: true });
 
         if (pendingOnly) {
           // Moodle includes "submitted" in unfinished statuses such as "Draft (not submitted)".

@@ -607,8 +607,13 @@ test('assignments --pending keeps drafts and unsubmitted work visible', async (t
       assert.equal(new URL(url).searchParams.get('id'), '7');
       return { ok: true, text: async () => ${JSON.stringify(`<table>${rows}</table>`)} };
     };
-    process.argv = [process.execPath, 'bin/vsuee.mjs', 'assignments', '--course', '7', ...process.argv.slice(1)];
-    await import('./bin/vsuee.mjs');
+    if (process.argv.includes('--snapshot-compat')) {
+      const assignments = await new MoodleClient().getAssignments('7', { strict: true });
+      console.log(JSON.stringify(assignments));
+    } else {
+      process.argv = [process.execPath, 'bin/vsuee.mjs', 'assignments', '--course', '7', ...process.argv.slice(1)];
+      await import('./bin/vsuee.mjs');
+    }
     `;
   };
   const run = (setup, flags) => {
@@ -631,6 +636,11 @@ test('assignments --pending keeps drafts and unsubmitted work visible', async (t
     for (const [name] of fixtures.slice(0, 5)) assert.ok(text.includes(name), name);
     for (const [name] of fixtures.slice(5)) assert.ok(!text.includes(name), name);
   }
+
+  // Keep the old snapshot caller's fields until existing snapshots can be migrated.
+  const unchanged = JSON.parse(run(getSetup(false), ['--snapshot-compat']));
+  assert.deepEqual(unchanged.map(a => [a.name, a.duedate, a.submissionStatus, a.grade]),
+    fixtures.map(([name, status]) => [name, status, status === 'Reopened' ? '87' : '-', 'No grade']));
 });
 
 test('calendar CLI export writes one JSON document and retains human progress', async (t) => {
