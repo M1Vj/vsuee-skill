@@ -581,6 +581,68 @@ function runVsueeCliFixture(home, setup, args) {
   return output;
 }
 
+test('assignments --pending keeps drafts and unsubmitted work visible', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-pending-cli-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const fixtures = [
+    ['Draft outline', 'Draft (not submitted)'],
+    ['Open report', 'Not submitted yet'],
+    ['Practice set', 'No attempt'],
+    ['Reading notes', 'No submission'],
+    ['Revision', 'Reopened'],
+    ['Turned in', 'Submitted for grading'],
+    ['Scored work', 'Graded'],
+  ];
+  const getSetup = (withSection) => {
+    const rows = fixtures.map(([name, status], index) =>
+      `<tr>${withSection ? '<td>Week 1</td>' : ''}<td><a href="/mod/assign/view.php?id=${100 + index}">${name}</a></td>` +
+      `<td>No due date</td><td>${status}</td><td>${status === 'Reopened' ? '87' : '-'}</td></tr>`
+    ).join('');
+    return `
+    import assert from 'node:assert/strict';
+    import { MoodleClient } from './lib/moodle-client.mjs';
+    globalThis.fetch = () => { throw new Error('Unexpected external fetch'); };
+    MoodleClient.prototype.fetchWithAuth = async function (url) {
+      assert.equal(new URL(url).pathname, '/mod/assign/index.php');
+      assert.equal(new URL(url).searchParams.get('id'), '7');
+      return { ok: true, text: async () => ${JSON.stringify(`<table>${rows}</table>`)} };
+    };
+    if (process.argv.includes('--snapshot-compat')) {
+      const assignments = await new MoodleClient().getAssignments('7', { strict: true });
+      console.log(JSON.stringify(assignments));
+    } else {
+      process.argv = [process.execPath, 'bin/vsuee.mjs', 'assignments', '--course', '7', ...process.argv.slice(1)];
+      await import('./bin/vsuee.mjs');
+    }
+    `;
+  };
+  const run = (setup, flags) => {
+    const out = runVsueeCliFixture(dir, setup, flags);
+    assert.equal(out.status, 0, out.stderr);
+    assert.equal(out.stderr, '');
+    return out.stdout;
+  };
+
+  for (const withSection of [true, false]) {
+    const setup = getSetup(withSection);
+    const all = JSON.parse(run(setup, ['--json']));
+    assert.deepEqual(all.map(a => [a.name, a.submissionStatus]), fixtures);
+    assert.ok(all.every(a => a.topic === (withSection ? 'Week 1' : '') && a.duedate === 'No due date'));
+    const pending = JSON.parse(run(setup, ['--pending', '--json']));
+    assert.deepEqual(pending.map(a => [a.name, a.submissionStatus]), fixtures.slice(0, 5));
+    assert.equal(pending.find(a => a.name === 'Revision').grade, '87');
+    const text = run(setup, ['--pending']);
+    assert.match(text, /Assignments \(5 pending\)/);
+    for (const [name] of fixtures.slice(0, 5)) assert.ok(text.includes(name), name);
+    for (const [name] of fixtures.slice(5)) assert.ok(!text.includes(name), name);
+  }
+
+  // Keep the old snapshot caller's fields until existing snapshots can be migrated.
+  const unchanged = JSON.parse(run(getSetup(false), ['--snapshot-compat']));
+  assert.deepEqual(unchanged.map(a => [a.name, a.duedate, a.submissionStatus, a.grade]),
+    fixtures.map(([name, status]) => [name, status, status === 'Reopened' ? '87' : '-', 'No grade']));
+});
+
 test('calendar CLI export writes one JSON document and retains human progress', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-cli-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
