@@ -85,11 +85,11 @@ npm install -g .
 Use a Node.js version supported by the installed Playwright release. For Global Link or Direct Symlink, run these from the VSUEE checkout. For Global npm Package Install, run them from the directory where you’ll use `vsuee`:
 
 ```bash
-npm install playwright
+npm install --no-save playwright
 npx playwright install chromium
 ```
 
-The second command downloads the matching Chromium binary; it does not require portal sign-in. If multiple Playwright copies are installed, use the CLI from the copy VSUEE resolves. It checks its own module paths and known global locations before the current directory.
+`--no-save` leaves your dependency manifest and lockfile unchanged, but installs into `node_modules`. The second command downloads Chromium without signing in to the portal. If multiple Playwright copies are installed, VSUEE checks its own module paths and known global locations before the current directory. Use the CLI from the first loadable copy that provides Chromium, not a later copy. For example, if the selected package is `/opt/homebrew/lib/node_modules/playwright`, use `node /opt/homebrew/lib/node_modules/playwright/cli.js install chromium`. VSUEE does not try another copy if browser launch fails. Install and launch as the same OS user and, if you set `PLAYWRIGHT_BROWSERS_PATH`, use the same value for both.
 
 ---
 
