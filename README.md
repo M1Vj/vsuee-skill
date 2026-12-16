@@ -48,7 +48,7 @@ Engineered for students, researchers, and autonomous coding agents (Gemini CLI, 
 
 ### Prerequisites
 - Node.js >= 18.0.0
-- (Optional) `playwright` for browser mode / screenshot capture
+- Optional browser mode and screenshots need the `playwright` package and its matching Chromium binary. HTTP-only commands need neither.
 
 ### Universal Installation (macOS, Linux, Windows)
 
@@ -80,11 +80,16 @@ ln -sf "$(pwd)/bin/vsuee.mjs" ~/.local/bin/vsuee
 npm install -g .
 ```
 
-To enable browser-based screenshots and interactive login fallback:
+### Optional browser setup
+
+Use a Node.js version supported by the installed Playwright release. For Global Link or Direct Symlink, run these from the VSUEE checkout. For Global npm Package Install, run them from the directory where you’ll use `vsuee`:
 
 ```bash
 npm install playwright
+npx playwright install chromium
 ```
+
+The second command downloads the matching Chromium binary; it does not require portal sign-in. If multiple Playwright copies are installed, use the CLI from the copy VSUEE resolves. It checks its own module paths and known global locations before the current directory.
 
 ---
 
