@@ -979,3 +979,57 @@ test('calendar and screenshot CLI commands honor -o shorthand flag', async (t) =
   assert.equal(shotRes.status, 0, shotRes.stderr);
   assert.equal(JSON.parse(shotRes.stdout).path, shotOut);
 });
+
+test('CLI unknown commands preserve the selected error format', (t) => {
+  const home = createTestDirectory(t);
+  const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+  const client = new URL('../lib/moodle-client.mjs', import.meta.url);
+  const sync = new URL('../lib/sync-manager.mjs', import.meta.url);
+  const env = { HOME: home, USERPROFILE: home, TZ: 'UTC' };
+  if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+
+  const run = (args) => {
+    const script = `
+      globalThis.fetch = () => {
+        process.stderr.write('Unexpected external fetch');
+        throw new Error('Unexpected external fetch');
+      };
+      const { MoodleClient } = await import(${JSON.stringify(client.href)});
+      MoodleClient.prototype.init = async () => {};
+      const { SyncManager } = await import(${JSON.stringify(sync.href)});
+      SyncManager.prototype.getPreviousSnapshot = async () => ({});
+      SyncManager.prototype.getLatestSnapshot = async () => ({});
+      SyncManager.prototype.diffSnapshots = () => ({ hasChanges: false });
+      process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(cli))}, ...${JSON.stringify(args)}];
+      await import(${JSON.stringify(cli.href)});
+    `;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env, encoding: 'utf8', timeout: 10_000,
+    });
+    assert.ifError(result.error);
+    return result;
+  };
+
+  const message = 'Unknown command: dff';
+  for (const args of [['dff', '--json'], ['--json', 'dff']]) {
+    const result = run(args);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.deepEqual(JSON.parse(result.stderr), { error: true, message });
+  }
+
+  const text = run(['dff']);
+  assert.equal(text.status, 1);
+  assert.match(text.stdout, /Usage:/);
+  assert.equal(text.stderr.trim(), message);
+
+  const help = run(['dff', '--help']);
+  assert.equal(help.status, 0);
+  assert.equal(help.stderr, '');
+  assert.equal(help.stdout, text.stdout);
+
+  const diff = run(['diff', '--json']);
+  assert.equal(diff.status, 0);
+  assert.equal(diff.stderr, '');
+  assert.deepEqual(JSON.parse(diff.stdout), { hasChanges: false });
+});

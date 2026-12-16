@@ -2278,6 +2278,7 @@ ${progArgsXml}
       }
 
       default: {
+        if (isJson) throw new Error(`Unknown command: ${command}`);
         console.error(`Unknown command: ${command}`);
         console.log(USAGE);
         process.exit(1);
