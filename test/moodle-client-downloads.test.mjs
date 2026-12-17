@@ -2540,7 +2540,7 @@ test('images explains deep scan scope for pasted URLs without changing the targe
   }
 
   const hint = 'A pasted URL scans one page. Use a course ID or "course <id>" to scan child lessons.';
-  for (const url of [root, partialUrl]) {
+  for (const url of [root, partialUrl, `  ${root}  `]) {
     const stdout = run([url], url);
     assert.ok(stdout.includes(hint), stdout);
     assert.doesNotMatch(stdout, /deep scan enabled/i);

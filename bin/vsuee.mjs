@@ -2189,7 +2189,7 @@ ${progArgsXml}
 
         if (!isJson) {
           console.log(`Extracting content images from ${target}${section ? ` (section: ${section})` : ''} [parallel streams: ${concurrency}]...`);
-          if (deep && /^(?:https?:\/\/|\/)/i.test(target)) {
+          if (deep && /^(?:https?:\/\/|\/)/i.test(target.trim())) {
             console.log('A pasted URL scans one page. Use a course ID or "course <id>" to scan child lessons.');
           }
         }
