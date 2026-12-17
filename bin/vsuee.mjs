@@ -15,6 +15,11 @@ import { SyncManager } from '../lib/sync-manager.mjs';
 
 const execFileAsync = promisify(execFile);
 
+function isCompletedAssignmentStatus(status) {
+  // Unfinished Moodle statuses can contain "submitted" without starting with it.
+  return /^(?:submitted|graded)\b/i.test((status ?? '').trim());
+}
+
 const USAGE = `
 VSUEE CLI — Visayas State University E-Learning Environment Toolkit
 Portal: https://elearning.vsu.edu.ph
@@ -848,7 +853,7 @@ async function main() {
             if (pendingAssigns.length > 0) {
               console.log(`[Course Assignment Deadlines] (${pendingAssigns.length}):`);
               for (const a of pendingAssigns) {
-                const isSub = a.submissionStatus && a.submissionStatus.toLowerCase().includes('submitted');
+                const isSub = isCompletedAssignmentStatus(a.submissionStatus);
                 const badge = isSub ? '[SUBMITTED]' : '[PENDING]';
                 console.log(`• ${badge} ${a.name} (ID: ${a.id})`);
                 if (a.coursename) console.log(`  Course:    ${a.coursename}`);
@@ -872,8 +877,7 @@ async function main() {
         let assigns = await client.getAssignments(courseId, { alignListingColumns: true });
 
         if (pendingOnly) {
-          // Moodle includes "submitted" in unfinished statuses such as "Draft (not submitted)".
-          assigns = assigns.filter(a => !/^(?:submitted|graded)\b/i.test(a.submissionStatus.trim()));
+          assigns = assigns.filter(a => !isCompletedAssignmentStatus(a.submissionStatus));
         }
 
         if (isJson) {
