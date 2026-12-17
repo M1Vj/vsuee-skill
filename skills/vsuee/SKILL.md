@@ -293,7 +293,7 @@ Instructors often embed architecture diagrams, algorithm flowcharts, and lecture
    # Use a course ID (or course <id>) to scan child Page modules.
    vsuee images <course_id> --deep --dest ~/Downloads/VSUEE --concurrency 4
    ```
-   If the scan reports `Scan steps not completed`, some selected pages could not be read. Downloads from readable pages are still available. Do not infer a complete search from `--json`, even when it reports no matches or download errors. Theme icons and spacers are filtered by default.
+   `Scan steps not completed` means at least one discovery step failed, such as loading the course’s lesson list or reading a selected page. Images found on readable pages can still be saved. Do not infer a complete search from `--json`, even when it reports no matches or download errors. Theme icons and spacers are filtered by default.
 
 ### 8. Continuous Watcher Loop
 To monitor courses in the foreground terminal (e.g. during study sessions or while waiting for an exam link):
