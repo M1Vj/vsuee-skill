@@ -179,7 +179,12 @@ function reportAutoDownloadFailures(summary) {
 }
 
 function printModuleDownload(result, target) {
-  if (/^\d+$/.test(target.trim()) && result.type === 'assign' && Array.isArray(result.files)) {
+  // Numeric assignment results carry a type tag. Explicit selectors return the
+  // assignment summary directly, which also includes attachment errors and skips.
+  const isAssignment =
+    (/^\d+$/.test(target.trim()) && result.type === 'assign') ||
+    (result.type === undefined && Array.isArray(result.errors) && Number.isInteger(result.skippedCount));
+  if (isAssignment && Array.isArray(result.files)) {
     const available = result.files.filter(file => !Object.hasOwn(file, 'error'));
     const failed = result.files.length - available.length;
     const existing = available.filter(file => file.skipped).length;
