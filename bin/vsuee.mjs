@@ -181,10 +181,17 @@ function reportAutoDownloadFailures(summary) {
 function printModuleDownload(result, target) {
   // Numeric assignment results carry a type tag. Explicit selectors return the
   // assignment summary directly, which also includes attachment errors and skips.
+  const isExplicitAssignment =
+    result.type === undefined && Array.isArray(result.errors) && Number.isInteger(result.skippedCount);
   const isAssignment =
-    (/^\d+$/.test(target.trim()) && result.type === 'assign') ||
-    (result.type === undefined && Array.isArray(result.errors) && Number.isInteger(result.skippedCount));
+    (/^\d+$/.test(target.trim()) && result.type === 'assign') || isExplicitAssignment;
   if (isAssignment && Array.isArray(result.files)) {
+    if (isExplicitAssignment && result.files.length === 0) {
+      console.log(`\nNo matching attachments: ${result.title || target}`);
+      console.log('Downloaded:   0 file(s)');
+      console.log('');
+      return;
+    }
     const available = result.files.filter(file => !Object.hasOwn(file, 'error'));
     const failed = result.files.length - available.length;
     const existing = available.filter(file => file.skipped).length;

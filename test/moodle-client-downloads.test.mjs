@@ -704,6 +704,11 @@ test('explicit assignment downloads report attachment outcomes without changing 
     assert.doesNotMatch(skipped, /Failed:/);
   }
 
+  const empty = run(['download', '--mod', 'assign 71', '--type', 'pdf'], []).stdout;
+  assert.match(empty, /No matching attachments: Fictional assignment/);
+  assert.match(empty, /Downloaded:\s+0 file\(s\)/);
+  assert.doesNotMatch(empty, /Download completed|Saved to:|Failed:/);
+
   const wire = run(['file', url, '--json'], [failure], { json: true });
   assert.deepEqual(JSON.parse(wire.stdout), wire.result);
   for (const command of [['file', 'folder', '71'], ['file', 'https://fixture.invalid/report.pdf']]) {
