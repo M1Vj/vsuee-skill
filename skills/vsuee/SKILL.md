@@ -107,7 +107,7 @@ Course snapshots and diff baselines live at:
 | `vsuee screenshot <target> --out <file>` | Specify output image filename and destination path |
 | `vsuee screenshot <target> --timeout <ms>` | Custom navigation or selector visibility timeout in milliseconds |
 | `vsuee images <target>` | Extract and download embedded diagrams, figures, and charts from page/forum/course |
-| `vsuee images <course_id> --deep` | Deep scan: iterate through all child lesson pages and download all diagrams |
+| `vsuee images <course_id> --deep` | Scan child lessons for images. A pasted URL scans just that page. |
 | `vsuee browser [url]` | Launch authenticated Chromium browser session with saved session cookie |
 
 ### 6. Authentication & Session Management
@@ -288,12 +288,12 @@ Instructors often embed architecture diagrams, algorithm flowcharts, and lecture
    # Or directly from a specific discussion thread
    vsuee images discuss <discussion_id>
    ```
-5. **Deep Course Scan (All Child Lessons in Course)**:
+5. **Deep Course Scan**:
    ```bash
-   # Crawls the entire course syllabus, reads every Page module, and downloads all diagrams in parallel
+   # Use a course ID (or course <id>) to scan child Page modules.
    vsuee images <course_id> --deep --dest ~/Downloads/VSUEE --concurrency 4
    ```
-   *(Theme chrome, default icons, and spacers are automatically filtered out, saving only real educational content).*
+   If the scan reports `Scan steps not completed`, some selected pages could not be read. Downloads from readable pages are still available. Do not infer a complete search from `--json`, even when it reports no matches or download errors. Theme icons and spacers are filtered by default.
 
 ### 8. Continuous Watcher Loop
 To monitor courses in the foreground terminal (e.g. during study sessions or while waiting for an exam link):
