@@ -224,6 +224,43 @@ function printModuleDownload(result, target) {
   console.log('');
 }
 
+function printAssignmentFileDownload(result, assignId, kind) {
+  const isRubric = kind === 'Rubric';
+  const files = isRubric ? result.downloadedFiles : result.files;
+  const available = files.filter((file) => !Object.hasOwn(file, 'error'));
+  const failed = files.length - available.length;
+  const existing = available.filter((file) => file.skipped).length;
+  const criteria = isRubric ? result.rubricMarkdownPath : null;
+  const hasOutput = available.length > 0 || Boolean(criteria);
+
+  if (!failed && !hasOutput) {
+    const missing = isRubric ? 'rubric attachments or grading criteria' : 'student submitted files';
+    console.log(`\n[i] No ${missing} found for assignment ${assignId}.\n`);
+    return;
+  }
+
+  const downloaded = available.length - existing;
+  const cachedOnly = existing > 0 && downloaded === 0 && !criteria;
+  const completed = isRubric
+    ? (cachedOnly ? '[✔] Rubric files available' : '[✔] Rubric download complete')
+    : cachedOnly ? `[✔] Submitted Files Available: ${existing} file(s)` :
+      `[✔] Submitted Files Downloaded: ${downloaded} file(s)`;
+  const status = failed ? `${kind} download ${hasOutput ? 'incomplete' : 'failed'}` : completed;
+  console.log('\n======================================================');
+  console.log(` ${status}`);
+  if (hasOutput) {
+    console.log(` Saved to:  ${result.destination}`);
+    if (isRubric) console.log(` Files:     ${available.length} file(s)`);
+    if (existing) console.log(` Existing:  ${existing} file(s)`);
+    for (const file of available) {
+      console.log(`  - ${file.name} (${file.savedPath || file.path})${file.skipped ? ' [existing]' : ''}`);
+    }
+    if (criteria) console.log(`  - Rubric Criteria Document: ${criteria}`);
+  }
+  if (failed) console.log(` Failed files: ${failed}`);
+  console.log('======================================================\n');
+}
+
 async function main() {
   const args = process.argv.slice(2);
 
@@ -968,20 +1005,8 @@ async function main() {
           if (progress) progress.finish();
           if (isJson) {
             console.log(JSON.stringify(rubricRes, null, 2));
-          } else if (rubricRes.downloadedFiles.length === 0 && !rubricRes.rubricMarkdownPath) {
-            console.log(`\n[i] No rubric attachments or grading criteria found for assignment ${assignId}.\n`);
           } else {
-            console.log(`\n======================================================`);
-            console.log(` [✔] Rubric Files & Criteria Saved`);
-            console.log(` Saved to:  ${rubricRes.destination}`);
-            console.log(` Files:     ${rubricRes.downloadedFiles.length} file(s)`);
-            for (const f of rubricRes.downloadedFiles) {
-              console.log(`  - ${f.name} (${f.savedPath || f.path})`);
-            }
-            if (rubricRes.rubricMarkdownPath) {
-              console.log(`  - Rubric Criteria Document: ${rubricRes.rubricMarkdownPath}`);
-            }
-            console.log(`======================================================\n`);
+            printAssignmentFileDownload(rubricRes, assignId, 'Rubric');
           }
           break;
         }
@@ -1004,16 +1029,8 @@ async function main() {
           if (progress) progress.finish();
           if (isJson) {
             console.log(JSON.stringify(subRes, null, 2));
-          } else if (subRes.count === 0 && subRes.files.length === 0) {
-            console.log(`\n[i] No student submitted files found for assignment ${assignId}.\n`);
           } else {
-            console.log(`\n======================================================`);
-            console.log(` [✔] Submitted Files Downloaded: ${subRes.count} file(s)`);
-            console.log(` Saved to:  ${subRes.destination}`);
-            for (const f of subRes.files) {
-              console.log(`  - ${f.name} (${f.savedPath || f.path})`);
-            }
-            console.log(`======================================================\n`);
+            printAssignmentFileDownload(subRes, assignId, 'Submission');
           }
           break;
         }
@@ -1191,20 +1208,8 @@ async function main() {
 
           if (isJson) {
             console.log(JSON.stringify(rubricRes, null, 2));
-          } else if (rubricRes.downloadedFiles.length === 0 && !rubricRes.rubricMarkdownPath) {
-            console.log(`\n[i] No rubric attachments or grading criteria found for assignment ${assignId}.\n`);
           } else {
-            console.log(`\n======================================================`);
-            console.log(` [✔] Rubric Files & Criteria Saved`);
-            console.log(` Saved to:  ${rubricRes.destination}`);
-            console.log(` Files:     ${rubricRes.downloadedFiles.length} file(s)`);
-            for (const f of rubricRes.downloadedFiles) {
-              console.log(`  - ${f.name} (${f.savedPath || f.path})`);
-            }
-            if (rubricRes.rubricMarkdownPath) {
-              console.log(`  - Rubric Criteria Document: ${rubricRes.rubricMarkdownPath}`);
-            }
-            console.log(`======================================================\n`);
+            printAssignmentFileDownload(rubricRes, assignId, 'Rubric');
           }
           break;
         }
@@ -1228,16 +1233,8 @@ async function main() {
 
           if (isJson) {
             console.log(JSON.stringify(subRes, null, 2));
-          } else if (subRes.count === 0 && subRes.files.length === 0) {
-            console.log(`\n[i] No student submitted files found for assignment ${assignId}.\n`);
           } else {
-            console.log(`\n======================================================`);
-            console.log(` [✔] Submitted Files Downloaded: ${subRes.count} file(s)`);
-            console.log(` Saved to:  ${subRes.destination}`);
-            for (const f of subRes.files) {
-              console.log(`  - ${f.name} (${f.savedPath || f.path})`);
-            }
-            console.log(`======================================================\n`);
+            printAssignmentFileDownload(subRes, assignId, 'Submission');
           }
           break;
         }
