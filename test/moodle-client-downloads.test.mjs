@@ -2338,6 +2338,14 @@ for (const command of ['assign', 'submission']) {
       assert.ok(existing.includes(cached.savedPath) && existing.includes('[existing]'), existing);
       assert.match(existing, /Existing:\s+1 file\(s\)/);
       assert.doesNotMatch(existing, /Submitted Files Downloaded: 0/);
+      if (kind === 'rubric') {
+        assert.match(existing, /Rubric files available/);
+        assert.doesNotMatch(existing, /criteria/i);
+        const criteriaOnly = run([], criteria).stdout;
+        assert.match(criteriaOnly, /Rubric download complete/);
+        assert.ok(criteriaOnly.includes(criteria), criteriaOnly);
+        assert.doesNotMatch(criteriaOnly, /Rubric Files & Criteria|Failed files:/);
+      }
       assert.doesNotMatch(existing, /Failed files:| download failed| download incomplete|undefined/);
 
       const empty = run([]).stdout;

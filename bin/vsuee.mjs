@@ -242,7 +242,7 @@ function printAssignmentFileDownload(result, assignId, kind) {
   const downloaded = available.length - existing;
   const cachedOnly = existing > 0 && downloaded === 0 && !criteria;
   const completed = isRubric
-    ? `[✔] Rubric Files & Criteria ${cachedOnly ? 'Available' : 'Saved'}`
+    ? (cachedOnly ? '[✔] Rubric files available' : '[✔] Rubric download complete')
     : cachedOnly ? `[✔] Submitted Files Available: ${existing} file(s)` :
       `[✔] Submitted Files Downloaded: ${downloaded} file(s)`;
   const status = failed ? `${kind} download ${hasOutput ? 'incomplete' : 'failed'}` : completed;
