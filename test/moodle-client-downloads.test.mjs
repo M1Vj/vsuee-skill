@@ -2274,3 +2274,78 @@ test('image extraction reports failed, partial, empty, and cached outcomes accur
   const { stdout, result } = run(2, 0, 0, 2, ['--json']);
   assert.deepEqual(JSON.parse(stdout), result);
 });
+
+for (const command of ['assign', 'submission']) {
+  for (const kind of ['rubric', 'submission']) {
+    test(command + ' --download-' + kind + ' reports transfer outcomes without exposing errors', async (t) => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-assignment-transfer-'));
+      t.after(() => fs.rm(dir, { recursive: true, force: true }));
+      const title = kind === 'rubric' ? 'Rubric' : 'Submission';
+      const failure = { error: 'https://fixture.invalid/private/SYNTHETIC_DO_NOT_ECHO_83' };
+      const fresh = { name: 'Lesson.pdf', savedPath: 'fictional/Lesson.pdf', skipped: false };
+      const cached = { name: 'Notes.pdf', savedPath: 'fictional/Notes.pdf', skipped: true };
+      const criteria = 'fictional/rubric_criteria.md';
+
+      function run(files, rubricMarkdownPath = null, flags = []) {
+        const result = {
+          assignmentId: '71',
+          title: 'Fictional assignment',
+          destination: 'fictional',
+          count: files.filter((file) => !file.error && !file.skipped).length + (rubricMarkdownPath ? 1 : 0),
+          ...(kind === 'rubric' ? { downloadedFiles: files, rubricMarkdownPath } : { files }),
+        };
+        const setup = [
+          "import assert from 'node:assert/strict';",
+          "import { MoodleClient } from './lib/moodle-client.mjs';",
+          "const forbid = () => assert.fail('Unexpected network, auth, or download');",
+          "globalThis.fetch = forbid;",
+          "MoodleClient.prototype.init = async () => {};",
+          "MoodleClient.prototype.ensureAuthenticated = forbid;",
+          "MoodleClient.prototype.fetchWithAuth = forbid;",
+          "MoodleClient.prototype.downloadResource = forbid;",
+          "MoodleClient.prototype.getAssignmentDetails = forbid;",
+          "MoodleClient.prototype.getSubmissionStatus = " + (command === 'submission'
+            ? "async id => { assert.equal(id, '71'); return { title: 'Fictional assignment' }; };"
+            : "forbid;"),
+          "MoodleClient.prototype.downloadAssignmentRubrics = forbid;",
+          "MoodleClient.prototype.downloadSubmissionFiles = forbid;",
+          "MoodleClient.prototype." + (kind === 'rubric' ? 'downloadAssignmentRubrics' : 'downloadSubmissionFiles') +
+            " = async id => { assert.equal(id, '71'); return " + JSON.stringify(result) + "; };",
+          "process.argv = [process.execPath, 'bin/vsuee.mjs', ..." +
+            JSON.stringify([command, '71', '--download-' + kind, '--quiet']) + ", ...process.argv.slice(1)];",
+          "await import('./bin/vsuee.mjs');",
+        ].join('\n');
+        const output = runVsueeCliFixture(dir, setup, flags);
+        assert.equal(output.status, 0, output.stderr);
+        assert.equal(output.stderr, '');
+        return { stdout: output.stdout, result };
+      }
+
+      const failed = run([failure]).stdout;
+      assert.ok(failed.includes(title + ' download failed'), failed);
+      assert.match(failed, /Failed files:\s+1\b/);
+      assert.doesNotMatch(failed, /Saved to:|undefined|SYNTHETIC_DO_NOT_ECHO_83|Rubric Files & Criteria Saved|Submitted Files Downloaded/);
+
+      const partial = kind === 'rubric' ? run([failure], criteria).stdout : run([fresh, failure]).stdout;
+      assert.ok(partial.includes(title + ' download incomplete'), partial);
+      assert.match(partial, /Failed files:\s+1\b/);
+      assert.match(partial, /Saved to:\s+fictional\b/);
+      assert.ok(partial.includes(kind === 'rubric' ? criteria : fresh.savedPath), partial);
+      assert.doesNotMatch(partial, /undefined|SYNTHETIC_DO_NOT_ECHO_83/);
+
+      const existing = run([cached]).stdout;
+      assert.match(existing, /Saved to:\s+fictional\b/);
+      assert.ok(existing.includes(cached.savedPath) && existing.includes('[existing]'), existing);
+      assert.match(existing, /Existing:\s+1 file\(s\)/);
+      assert.doesNotMatch(existing, /Submitted Files Downloaded: 0/);
+      assert.doesNotMatch(existing, /Failed files:| download failed| download incomplete|undefined/);
+
+      const empty = run([]).stdout;
+      assert.match(empty, kind === 'rubric' ? /No rubric attachments or grading criteria found/ : /No student submitted files found/);
+      assert.doesNotMatch(empty, /Saved to:|Failed files:|undefined/);
+
+      const { stdout, result } = run([failure], null, ['--json']);
+      assert.deepEqual(JSON.parse(stdout), result);
+    });
+  }
+}
