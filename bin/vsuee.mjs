@@ -2219,9 +2219,13 @@ ${progArgsXml}
         if (isJson) {
           console.log(JSON.stringify(result, null, 2));
         } else {
-          console.log(`\nImage extraction completed for "${result.title}"`);
+          const available = result.downloadCount + result.skippedCount;
+          const status = result.errors.length
+            ? (available ? 'Image extraction incomplete' : 'Image extraction failed')
+            : available ? 'Image extraction completed' : 'No matching images';
+          console.log(`\n${status} for "${result.title}"`);
           console.log(`Target URL:    ${result.target}`);
-          console.log(`Saved to:      ${result.destination}`);
+          if (available) console.log(`Saved to:      ${result.destination}`);
           console.log(`Found:         ${result.totalFound} image(s)`);
           console.log(`Downloaded:    ${result.downloadCount} new, ${result.skippedCount} existing`);
           if (result.errors.length > 0) {
@@ -2230,15 +2234,16 @@ ${progArgsXml}
               console.log(`  - ${err.url}: ${err.error}`);
             }
           }
-          if (result.images && result.images.length > 0) {
+          const images = (result.images ?? []).filter((img) => !img.error);
+          if (images.length > 0) {
             console.log('\nDownloaded Images:');
-            for (const img of result.images.slice(0, 15)) {
+            for (const img of images.slice(0, 15)) {
               const mod = img.module ? ` [${img.module}]` : '';
               const skip = img.skipped ? ' (cached)' : '';
               console.log(`  • ${path.basename(img.path || img.url)}${mod}${skip}`);
             }
-            if (result.images.length > 15) {
-              console.log(`  ... and ${result.images.length - 15} more`);
+            if (images.length > 15) {
+              console.log(`  ... and ${images.length - 15} more`);
             }
           }
           console.log('');
