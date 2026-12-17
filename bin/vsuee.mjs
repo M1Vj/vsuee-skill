@@ -178,6 +178,52 @@ function reportAutoDownloadFailures(summary) {
   }
 }
 
+function printModuleDownload(result, target) {
+  // Numeric assignment results carry a type tag. Explicit selectors return the
+  // assignment summary directly, which also includes attachment errors and skips.
+  const isExplicitAssignment =
+    result.type === undefined && Array.isArray(result.errors) && Number.isInteger(result.skippedCount);
+  const isAssignment =
+    (/^\d+$/.test(target.trim()) && result.type === 'assign') || isExplicitAssignment;
+  if (isAssignment && Array.isArray(result.files)) {
+    if (isExplicitAssignment && result.files.length === 0) {
+      console.log(`\nNo matching attachments: ${result.title || target}`);
+      console.log('Downloaded:   0 file(s)');
+      console.log('');
+      return;
+    }
+    const available = result.files.filter(file => !Object.hasOwn(file, 'error'));
+    const failed = result.files.length - available.length;
+    const existing = available.filter(file => file.skipped).length;
+    const status = failed
+      ? (available.length ? 'Download incomplete' : 'Download failed')
+      : 'Download completed';
+    console.log(`\n${status}: ${result.title || target}`);
+    if (available.length) {
+      console.log(`Saved to:     ${result.destination}`);
+      console.log(`Downloaded:   ${available.length - existing} file(s)`);
+      if (existing) console.log(`Existing:     ${existing} file(s)`);
+      for (const file of available) {
+        console.log(`  - ${file.name} (${file.path})${file.skipped ? ' [existing]' : ''}`);
+      }
+    }
+    if (failed) console.log(`Failed:       ${failed} attachment(s)`);
+    console.log('');
+    return;
+  }
+  console.log(`\nDownload completed: ${result.name || result.title || target}`);
+  console.log(`Saved to:     ${result.savedPath || result.destination}`);
+  if (result.size) console.log(`Size:         ${(result.size / 1024).toFixed(1)} KB`);
+  if (result.skipped) console.log(`Status:       Skipped (identical file exists, use --force to overwrite)`);
+  if (result.files && result.files.length > 0) {
+    console.log(`Downloaded:   ${result.downloadCount} file(s)`);
+    for (const f of result.files) {
+      console.log(`  - ${f.name} (${f.path})`);
+    }
+  }
+  console.log('');
+}
+
 async function main() {
   const args = process.argv.slice(2);
 
@@ -1450,17 +1496,7 @@ async function main() {
         if (isJson) {
           console.log(JSON.stringify(result, null, 2));
         } else {
-          console.log(`\nDownload completed: ${result.name || result.title || target}`);
-          console.log(`Saved to:     ${result.savedPath || result.destination}`);
-          if (result.size) console.log(`Size:         ${(result.size / 1024).toFixed(1)} KB`);
-          if (result.skipped) console.log(`Status:       Skipped (identical file exists, use --force to overwrite)`);
-          if (result.files && result.files.length > 0) {
-            console.log(`Downloaded:   ${result.downloadCount} file(s)`);
-            for (const f of result.files) {
-              console.log(`  - ${f.name} (${f.path})`);
-            }
-          }
-          console.log('');
+          printModuleDownload(result, target);
         }
         break;
       }
@@ -1480,17 +1516,7 @@ async function main() {
           if (isJson) {
             console.log(JSON.stringify(result, null, 2));
           } else {
-            console.log(`\nDownload completed: ${result.name || result.title || modId}`);
-            console.log(`Saved to:     ${result.savedPath || result.destination}`);
-            if (result.size) console.log(`Size:         ${(result.size / 1024).toFixed(1)} KB`);
-            if (result.skipped) console.log(`Status:       Skipped (identical file exists, use --force to overwrite)`);
-            if (result.files && result.files.length > 0) {
-              console.log(`Downloaded:   ${result.downloadCount} file(s)`);
-              for (const f of result.files) {
-                console.log(`  - ${f.name} (${f.path})`);
-              }
-            }
-            console.log('');
+            printModuleDownload(result, modId);
           }
           break;
         }
@@ -1523,8 +1549,12 @@ async function main() {
         if (isJson) {
           console.log(JSON.stringify(result, null, 2));
         } else {
-          console.log(`\nDownload completed for "${result.course}"`);
-          console.log(`Saved to:     ${result.destination}`);
+          const available = result.downloadCount + result.skippedCount;
+          const status = result.errors.length
+            ? (available ? 'Download incomplete' : 'Download failed')
+            : available ? 'Download completed' : 'No matching course materials';
+          console.log(`\n${status} for "${result.course}"`);
+          if (available) console.log(`Saved to:     ${result.destination}`);
           console.log(`Downloaded:   ${result.downloadCount} files`);
           if (result.skippedCount > 0) {
             console.log(`Skipped:      ${result.skippedCount} identical files (use --force to overwrite)`);

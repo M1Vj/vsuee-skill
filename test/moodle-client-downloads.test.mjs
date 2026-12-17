@@ -146,8 +146,16 @@ test('numeric module lookup preserves a temporary folder failure and normal disc
     t.after(() => fs.rm(tmp, { recursive: true, force: true }));
     const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url).href;
     const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url).href;
-    for (const json of [false, true]) {
-      const dest = path.join(tmp, json ? 'json' : 'text');
+    const commands = [
+      ['file', ['file', '71']],
+      ['download-mod', ['download', '--mod', '71']],
+    ];
+    const cases = commands.flatMap(([name, args]) => [
+      [name + '-text', args, false],
+      [name + '-json', args, true],
+    ]);
+    for (const [name, args, json] of cases) {
+      const dest = path.join(tmp, name);
       const script = `
         import assert from 'node:assert/strict';
         import { MoodleClient } from ${JSON.stringify(clientUrl)};
@@ -160,7 +168,7 @@ test('numeric module lookup preserves a temporary folder failure and normal disc
         };
         MoodleClient.prototype.downloadAssignmentAttachments = async () => { throw Error('Unexpected assignment lookup'); };
         process.on('exit', () => assert.equal(calls, 2));
-        process.argv = [process.execPath, 'vsuee', ...${JSON.stringify(['file', '71', '--dest', dest, ...(json ? ['--json'] : [])])}];
+        process.argv = [process.execPath, 'vsuee', ...${JSON.stringify([...args, '--dest', dest, ...(json ? ['--json'] : [])])}];
         await import(${JSON.stringify(cliUrl)});
       `;
       const env = { ...process.env, HOME: tmp, USERPROFILE: tmp };
@@ -680,6 +688,141 @@ function runVsueeCliFixture(home, setup, args) {
   assert.ifError(output.error);
   return output;
 }
+
+for (const command of [['download', '--mod', '71'], ['file', '71']]) {
+  test(`${command[0]} numeric download reports failed attachments without hiding saved or existing files`, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-download-result-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const failure = { error: 'https://fixture.invalid/token/DO_NOT_ECHO_73' };
+    const saved = { name: 'Lesson.pdf', path: 'fictional/Lesson.pdf', skipped: false };
+    const existing = { name: 'Notes.pdf', path: 'fictional/Notes.pdf', skipped: true };
+    const run = (files, flags = [], type = 'assign') => {
+      const result = {
+        type, title: 'Fictional assignment', destination: 'fictional',
+        files, errors: files.filter(file => Object.hasOwn(file, 'error')),
+      };
+      const setup = `
+        import assert from 'node:assert/strict';
+        import { MoodleClient } from './lib/moodle-client.mjs';
+        const forbid = () => { throw Error('Unexpected network or auth'); };
+        globalThis.fetch = forbid;
+        MoodleClient.prototype.init = async () => {};
+        MoodleClient.prototype.ensureAuthenticated = forbid;
+        MoodleClient.prototype.fetchWithAuth = forbid;
+        MoodleClient.prototype.downloadModule = async id => {
+          assert.equal(id, '71');
+          return ${JSON.stringify(result)};
+        };
+        process.argv = [process.execPath, 'bin/vsuee.mjs', ${JSON.stringify(command).slice(1, -1)}, ...process.argv.slice(1)];
+        await import('./bin/vsuee.mjs');
+      `;
+      const output = runVsueeCliFixture(dir, setup, flags);
+      assert.equal(output.status, 0, output.stderr);
+      assert.equal(output.stderr, '');
+      return { output, result };
+    };
+
+    const all = run([failure]).output.stdout;
+    assert.match(all, /Download failed: Fictional assignment/);
+    assert.match(all, /Failed:\s+1 attachment\(s\)/);
+    assert.doesNotMatch(all, /Download completed|Saved to/);
+
+    const mixed = run([saved, failure, existing]).output.stdout;
+    assert.match(mixed, /Download incomplete: Fictional assignment/);
+    assert.match(mixed, /Downloaded:\s+1 file\(s\)/);
+    assert.match(mixed, /Existing:\s+1 file\(s\)/);
+    assert.match(mixed, /Failed:\s+1 attachment\(s\)/);
+    assert.match(mixed, /Lesson\.pdf \(fictional\/Lesson\.pdf\)/);
+    assert.match(mixed, /Notes\.pdf \(fictional\/Notes\.pdf\) \[existing\]/);
+
+    const skip = run([existing]).output.stdout;
+    assert.match(skip, /Download completed: Fictional assignment/);
+    assert.match(skip, /Existing:\s+1 file\(s\)/);
+    assert.doesNotMatch(skip, /Failed:/);
+    for (const text of [all, mixed, skip]) {
+      assert.doesNotMatch(text, /undefined \(undefined\)|DO_NOT_ECHO_73|fixture\.invalid/);
+    }
+
+    const folder = run([saved], [], 'folder').output.stdout;
+    assert.match(folder, /Download completed: Fictional assignment/);
+    assert.match(folder, /Saved to:\s+fictional/);
+    assert.doesNotMatch(folder, /Failed:|Existing:/);
+
+    const { output, result } = run([saved, failure], ['--json']);
+    assert.deepEqual(JSON.parse(output.stdout), result);
+  });
+}
+
+test('explicit assignment downloads report attachment outcomes without changing JSON', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-explicit-result-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const url = 'https://fixture.invalid/mod/assign/view.php?id=71';
+  const failure = { error: 'DO_NOT_ECHO_75' };
+  const saved = { name: 'Lesson.pdf', path: 'fictional/Lesson.pdf', skipped: false };
+  const existing = { name: 'Notes.pdf', path: 'fictional/Notes.pdf', skipped: true };
+  function run(command, files, { json = false, resource = false } = {}) {
+    const result = {
+      id: '71', title: 'Fictional assignment', destination: 'fictional',
+      files,
+      errors: files.filter(file => Object.hasOwn(file, 'error')),
+      skippedCount: files.filter(file => file.skipped).length,
+      downloadCount: files.filter(file => !Object.hasOwn(file, 'error') && !file.skipped).length,
+    };
+    const setup = [
+      "import assert from 'node:assert/strict';",
+      "import { MoodleClient } from './lib/moodle-client.mjs';",
+      "const forbid = () => { assert.fail('Unexpected network or auth'); };",
+      "globalThis.fetch = forbid;",
+      "MoodleClient.prototype.init = async () => {};",
+      "MoodleClient.prototype.ensureAuthenticated = forbid;",
+      "MoodleClient.prototype.fetchWithAuth = forbid;",
+      "MoodleClient.prototype.downloadAssignmentAttachments = " + (resource
+        ? 'forbid'
+        : "async id => { assert.equal(id, '71'); return " + JSON.stringify(result) + "; }") + ";",
+      "MoodleClient.prototype.downloadResource = " + (resource
+        ? "async () => ({ name: 'Fixture file', savedPath: 'fictional/Fixture.pdf' })"
+        : "forbid") + ";",
+      "process.argv = [process.execPath, 'bin/vsuee.mjs', ..." + JSON.stringify(command) + "];",
+      "await import('./bin/vsuee.mjs');",
+    ].join('\n');
+    const output = runVsueeCliFixture(dir, setup, []);
+    assert.equal(output.status, 0, output.stderr);
+    assert.equal(output.stderr, '');
+    if (!json) assert.doesNotMatch(output.stdout, /undefined \(undefined\)|DO_NOT_ECHO_75/);
+    return { stdout: output.stdout, result };
+  }
+  for (const command of [['file', 'assign', '71'], ['file', url], ['download', '--mod', url]]) {
+    const failed = run(command, [failure]).stdout;
+    assert.match(failed, /Download failed: Fictional assignment/);
+    assert.match(failed, /Failed:\s+1 attachment\(s\)/);
+    assert.doesNotMatch(failed, /Download completed|Saved to:/);
+
+    const mixed = run(command, [saved, existing, failure]).stdout;
+    assert.match(mixed, /Download incomplete: Fictional assignment/);
+    assert.match(mixed, /Downloaded:\s+1 file\(s\)/);
+    assert.match(mixed, /Existing:\s+1 file\(s\)/);
+    assert.match(mixed, /Failed:\s+1 attachment\(s\)/);
+    assert.match(mixed, /Lesson\.pdf \(fictional\/Lesson\.pdf\)/);
+    assert.match(mixed, /Notes\.pdf \(fictional\/Notes\.pdf\) \[existing\]/);
+
+    const skipped = run(command, [existing]).stdout;
+    assert.match(skipped, /Download completed: Fictional assignment/);
+    assert.match(skipped, /Downloaded:\s+0 file\(s\)/);
+    assert.match(skipped, /Existing:\s+1 file\(s\)/);
+    assert.doesNotMatch(skipped, /Failed:/);
+  }
+
+  const empty = run(['download', '--mod', 'assign 71', '--type', 'pdf'], []).stdout;
+  assert.match(empty, /No matching attachments: Fictional assignment/);
+  assert.match(empty, /Downloaded:\s+0 file\(s\)/);
+  assert.doesNotMatch(empty, /Download completed|Saved to:|Failed:/);
+
+  const wire = run(['file', url, '--json'], [failure], { json: true });
+  assert.deepEqual(JSON.parse(wire.stdout), wire.result);
+  for (const command of [['file', 'folder', '71'], ['file', 'https://fixture.invalid/report.pdf']]) {
+    assert.match(run(command, [], { resource: true }).stdout, /Download completed: Fixture file/);
+  }
+});
 
 test('assignments --pending keeps drafts and unsubmitted work visible', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-pending-cli-'));
@@ -2066,4 +2209,106 @@ test('iCalendar export preserves native \\n escapes without double-escaping and 
   const written = await fs.readFile(outIcs, 'utf8');
   assert.match(written, /DESCRIPTION:Line 1\\nLine 2\\\\end/);
   assert.doesNotMatch(written, /DESCRIPTION:Line 1\\\\n/);
+});
+
+test('course download summary distinguishes failed, partial, and empty results', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-course-result-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  function run(downloadCount, skippedCount, failures, flags = []) {
+    const result = {
+      course: 'Fictional course', destination: 'fictional', downloadCount, skippedCount,
+      errors: Array.from({ length: failures }, () => ({
+        module: 'Fictional item', error: 'Synthetic read refused',
+      })),
+    };
+    const setup = [
+      "import assert from 'node:assert/strict';",
+      "import { MoodleClient } from './lib/moodle-client.mjs';",
+      "const forbid = () => assert.fail('Unexpected network or authentication');",
+      "globalThis.fetch = forbid;",
+      "MoodleClient.prototype.init = async () => {};",
+      "MoodleClient.prototype.ensureAuthenticated = forbid;",
+      "MoodleClient.prototype.fetchWithAuth = forbid;",
+      "MoodleClient.prototype.downloadModule = forbid;",
+      "MoodleClient.prototype.downloadCourseMaterials = async id => { assert.equal(id, '71'); return " +
+        JSON.stringify(result) + "; };",
+      "process.argv = [process.execPath, 'bin/vsuee.mjs', 'download', '71', '--quiet', ...process.argv.slice(1)];",
+      "await import('./bin/vsuee.mjs');",
+    ].join('\n');
+    const output = runVsueeCliFixture(dir, setup, flags);
+    assert.equal(output.status, 0, output.stderr);
+    assert.equal(output.stderr, '');
+    return { stdout: output.stdout, result };
+  }
+  for (const [saved, existing, failed, status] of [
+    [0, 0, 2, 'Download failed'],
+    [1, 1, 1, 'Download incomplete'],
+    [0, 2, 1, 'Download incomplete'],
+    [0, 2, 0, 'Download completed'],
+    [0, 0, 0, 'No matching course materials'],
+    [2, 0, 0, 'Download completed'],
+  ]) {
+    const { stdout } = run(saved, existing, failed);
+    assert.ok(stdout.includes(status + ' for "Fictional course"'));
+    assert.ok(stdout.includes('Downloaded:   ' + saved + ' files'));
+    assert.equal(stdout.includes('Saved to:'), saved + existing > 0);
+    assert.equal(stdout.includes('Failed items:'), failed > 0);
+    if (existing) assert.ok(stdout.includes('Skipped:      ' + existing + ' identical files'));
+    if (failed) assert.ok(stdout.includes('Fictional item: Synthetic read refused'));
+  }
+  const { stdout, result } = run(0, 0, 2, ['--json']);
+  assert.deepEqual(JSON.parse(stdout), result);
+});
+
+test('course reports preserve failed attachment names without changing explicit results', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-attachment-report-'));
+  t.after(async () => fs.rm(tmp, { recursive: true, force: true }));
+  const client = new MoodleClient();
+  const mockHost = 'https://moodle.invalid';
+  client.getCourseContents = async () => ({
+    title: 'Fictional course',
+    sections: [{
+      number: 1,
+      name: 'Week 1',
+      activities: [{ id: 101, type: 'assign', name: 'Fictional assignment' }],
+    }],
+  });
+  client.getAssignmentDetails = async () => ({
+    title: 'Fictional assignment',
+    attachments: [
+      { name: 'excluded.txt', url: `${mockHost}/excluded.txt` },
+      { name: 'rubric.pdf', url: `${mockHost}/rubric.pdf` },
+      { name: 'unsafe\nline\u001b.pdf', url: `${mockHost}/unsafe.pdf` },
+      { name: 'worked.pdf', url: `${mockHost}/worked.pdf` },
+      { url: `${mockHost}/opaque.pdf` },
+    ],
+  });
+  const seen = [];
+  client.downloadResource = async (url, dest) => {
+    const name = new URL(url).pathname;
+    seen.push(name);
+    if (name === '/worked.pdf') return { savedPath: dest, size: 12 };
+    if (name === '/rubric.pdf' || name === '/unsafe.pdf' || name === '/opaque.pdf') {
+      throw new Error('Fictional transport refusal');
+    }
+    throw new Error('Unexpected fixture request');
+  };
+  const filter = { typeFilter: 'pdf', concurrency: 2 };
+  const report = await client.downloadCourseMaterials(21, tmp, { ...filter, includeAssignments: true });
+  const expectedError = 'Fictional transport refusal';
+  assert.deepEqual(seen.sort(), ['/opaque.pdf', '/rubric.pdf', '/unsafe.pdf', '/worked.pdf']);
+  assert.equal(report.downloadCount, 1);
+  assert.equal(report.skippedCount, 0);
+  assert.equal(report.items.length, 4);
+  assert.equal(report.items.find((item) => !item.error)?.module, 'Fictional assignment (Attachment: worked.pdf)');
+  assert.deepEqual(report.errors.map(({ module, error }) => [module, error]), [
+    ['Fictional assignment (Attachment: rubric.pdf)', expectedError],
+    ['Fictional assignment (Attachment: unsafe line .pdf)', expectedError],
+    ['Fictional assignment (Attachment)', expectedError],
+  ]);
+  seen.length = 0;
+  const explicit = await client.downloadAssignmentAttachments(101, path.join(tmp, 'explicit'), filter);
+  assert.deepEqual(explicit.errors, [{ error: expectedError }, { error: expectedError }, { error: expectedError }]);
+  assert.equal(explicit.files.find((file) => !file.error)?.name, 'worked.pdf');
+  assert.deepEqual(seen.sort(), ['/opaque.pdf', '/rubric.pdf', '/unsafe.pdf', '/worked.pdf']);
 });
