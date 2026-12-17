@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 import { MoodleClient, expandHome, ProgressIndicator } from '../lib/moodle-client.mjs';
 import { BrowserRunner } from '../lib/browser-runner.mjs';
 import { SyncManager } from '../lib/sync-manager.mjs';
+import { readDaemonLogs } from '../lib/daemon-logs.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -2027,23 +2028,9 @@ ${progArgsXml}
           }
 
           case 'logs': {
-            const linesCount = parseInt(getArg('--limit') || '30', 10);
-            let stdoutContent = '';
-            let stderrContent = '';
-
-            try {
-              const rawOut = await fs.readFile(stdoutPath, 'utf8');
-              stdoutContent = rawOut.split('\n').slice(-linesCount).join('\n');
-            } catch {
-              stdoutContent = '(No stdout logs found)';
-            }
-
-            try {
-              const rawErr = await fs.readFile(stderrPath, 'utf8');
-              stderrContent = rawErr.split('\n').slice(-linesCount).join('\n');
-            } catch {
-              stderrContent = '(No stderr logs found)';
-            }
+            const { stdout: stdoutContent, stderr: stderrContent } = await readDaemonLogs(args, {
+              stdoutPath, stderrPath, readFile: fs.readFile,
+            });
 
             if (isJson) {
               console.log(JSON.stringify({ stdout: stdoutContent, stderr: stderrContent }, null, 2));
