@@ -2504,3 +2504,49 @@ test('images reports incomplete discovery without changing downloads or JSON', a
   const { stdout, result } = run([saved], 1, ['--json']);
   assert.deepEqual(JSON.parse(stdout), result);
 });
+
+test('images explains deep scan scope for pasted URLs without changing the target', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-image-url-scope-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const root = 'https://fixture.invalid/course/view.php?id=71';
+  const partialUrl = '/course/view.php?id=71';
+  const result = {
+    title: 'Fictional course', target: root, destination: 'fictional',
+    totalFound: 0, downloadCount: 0, skippedCount: 0, errors: [], images: [],
+  };
+
+  function run(parts, expectedTarget, flags = ['--deep']) {
+    const setup = [
+      "import assert from 'node:assert/strict';",
+      "import { MoodleClient } from './lib/moodle-client.mjs';",
+      "const forbid = () => assert.fail('Unexpected network or authentication');",
+      "globalThis.fetch = forbid;",
+      "MoodleClient.prototype.init = async () => {};",
+      "MoodleClient.prototype.ensureAuthenticated = forbid;",
+      "MoodleClient.prototype.fetchWithAuth = forbid;",
+      "MoodleClient.prototype.downloadImagesFromTarget = async (target, dest, options) => {",
+      "  assert.equal(target, " + JSON.stringify(expectedTarget) + ");",
+      "  assert.equal(options.deep, " + flags.includes('--deep') + ");",
+      "  return " + JSON.stringify(result) + ";",
+      "};",
+      "process.argv = [process.execPath, 'bin/vsuee.mjs', 'images', ..." +
+        JSON.stringify(parts) + ", ...process.argv.slice(1)];",
+      "await import('./bin/vsuee.mjs');",
+    ].join('\n');
+    const output = runVsueeCliFixture(dir, setup, flags);
+    assert.equal(output.status, 0, output.stderr);
+    assert.equal(output.stderr, '');
+    return output.stdout;
+  }
+
+  const hint = 'A pasted URL scans one page. Use a course ID or "course <id>" to scan child lessons.';
+  for (const url of [root, partialUrl]) {
+    const stdout = run([url], url);
+    assert.ok(stdout.includes(hint), stdout);
+    assert.doesNotMatch(stdout, /deep scan enabled/i);
+  }
+  assert.ok(!run(['course', '71'], 'course 71').includes(hint));
+  assert.ok(!run(['71'], '71').includes(hint));
+  assert.ok(!run([root], root, []).includes(hint));
+  assert.deepEqual(JSON.parse(run([root], root, ['--deep', '--json'])), result);
+});
