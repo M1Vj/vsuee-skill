@@ -2382,3 +2382,279 @@ test('image extraction reports failed, partial, empty, and cached outcomes accur
   const { stdout, result } = run(2, 0, 0, 2, ['--json']);
   assert.deepEqual(JSON.parse(stdout), result);
 });
+
+for (const command of ['assign', 'submission']) {
+  for (const kind of ['rubric', 'submission']) {
+    test(command + ' --download-' + kind + ' reports transfer outcomes without exposing errors', async (t) => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-assignment-transfer-'));
+      t.after(() => fs.rm(dir, { recursive: true, force: true }));
+      const title = kind === 'rubric' ? 'Rubric' : 'Submission';
+      const failure = { error: 'https://fixture.invalid/private/SYNTHETIC_DO_NOT_ECHO_83' };
+      const fresh = { name: 'Lesson.pdf', savedPath: 'fictional/Lesson.pdf', skipped: false };
+      const cached = { name: 'Notes.pdf', savedPath: 'fictional/Notes.pdf', skipped: true };
+      const criteria = 'fictional/rubric_criteria.md';
+
+      function run(files, rubricMarkdownPath = null, flags = []) {
+        const result = {
+          assignmentId: '71',
+          title: 'Fictional assignment',
+          destination: 'fictional',
+          count: files.filter((file) => !file.error && !file.skipped).length + (rubricMarkdownPath ? 1 : 0),
+          ...(kind === 'rubric' ? { downloadedFiles: files, rubricMarkdownPath } : { files }),
+        };
+        const setup = [
+          "import assert from 'node:assert/strict';",
+          "import { MoodleClient } from './lib/moodle-client.mjs';",
+          "const forbid = () => assert.fail('Unexpected network, auth, or download');",
+          "globalThis.fetch = forbid;",
+          "MoodleClient.prototype.init = async () => {};",
+          "MoodleClient.prototype.ensureAuthenticated = forbid;",
+          "MoodleClient.prototype.fetchWithAuth = forbid;",
+          "MoodleClient.prototype.downloadResource = forbid;",
+          "MoodleClient.prototype.getAssignmentDetails = forbid;",
+          "MoodleClient.prototype.getSubmissionStatus = " + (command === 'submission'
+            ? "async id => { assert.equal(id, '71'); return { title: 'Fictional assignment' }; };"
+            : "forbid;"),
+          "MoodleClient.prototype.downloadAssignmentRubrics = forbid;",
+          "MoodleClient.prototype.downloadSubmissionFiles = forbid;",
+          "MoodleClient.prototype." + (kind === 'rubric' ? 'downloadAssignmentRubrics' : 'downloadSubmissionFiles') +
+            " = async id => { assert.equal(id, '71'); return " + JSON.stringify(result) + "; };",
+          "process.argv = [process.execPath, 'bin/vsuee.mjs', ..." +
+            JSON.stringify([command, '71', '--download-' + kind, '--quiet']) + ", ...process.argv.slice(1)];",
+          "await import('./bin/vsuee.mjs');",
+        ].join('\n');
+        const output = runVsueeCliFixture(dir, setup, flags);
+        assert.equal(output.status, 0, output.stderr);
+        assert.equal(output.stderr, '');
+        return { stdout: output.stdout, result };
+      }
+
+      const failed = run([failure]).stdout;
+      assert.ok(failed.includes(title + ' download failed'), failed);
+      assert.match(failed, /Failed files:\s+1\b/);
+      assert.doesNotMatch(failed, /Saved to:|undefined|SYNTHETIC_DO_NOT_ECHO_83|Rubric Files & Criteria Saved|Submitted Files Downloaded/);
+
+      const partial = kind === 'rubric' ? run([failure], criteria).stdout : run([fresh, failure]).stdout;
+      assert.ok(partial.includes(title + ' download incomplete'), partial);
+      assert.match(partial, /Failed files:\s+1\b/);
+      assert.match(partial, /Saved to:\s+fictional\b/);
+      assert.ok(partial.includes(kind === 'rubric' ? criteria : fresh.savedPath), partial);
+      assert.doesNotMatch(partial, /undefined|SYNTHETIC_DO_NOT_ECHO_83/);
+
+      const existing = run([cached]).stdout;
+      assert.match(existing, /Saved to:\s+fictional\b/);
+      assert.ok(existing.includes(cached.savedPath) && existing.includes('[existing]'), existing);
+      assert.match(existing, /Existing:\s+1 file\(s\)/);
+      assert.doesNotMatch(existing, /Submitted Files Downloaded: 0/);
+      if (kind === 'rubric') {
+        assert.match(existing, /Rubric files available/);
+        assert.doesNotMatch(existing, /criteria/i);
+        const criteriaOnly = run([], criteria).stdout;
+        assert.match(criteriaOnly, /Rubric download complete/);
+        assert.ok(criteriaOnly.includes(criteria), criteriaOnly);
+        assert.doesNotMatch(criteriaOnly, /Rubric Files & Criteria|Failed files:/);
+      }
+      assert.doesNotMatch(existing, /Failed files:| download failed| download incomplete|undefined/);
+
+      const empty = run([]).stdout;
+      assert.match(empty, kind === 'rubric' ? /No rubric attachments or grading criteria found/ : /No student submitted files found/);
+      assert.doesNotMatch(empty, /Saved to:|Failed files:|undefined/);
+
+      const { stdout, result } = run([failure], null, ['--json']);
+      assert.deepEqual(JSON.parse(stdout), result);
+    });
+  }
+}
+
+test('deep image scan counts failed selected lessons without changing download results', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-deep-img-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const base = 'https://fixture.invalid';
+  const client = new MoodleClient({ baseUrl: base });
+  const lesson = (id) => base + '/mod/page/view.php?id=' + id;
+  const image = base + '/pluginfile.php/75/healthy.png';
+  const downloads = [];
+  const requested = [];
+  let healthyOnly = false;
+  let rejectInventory = false;
+  let rootLogin = false;
+  client.getCourseContents = async (id) => {
+    assert.equal(id, '71');
+    if (rejectInventory) throw new Error('Synthetic inventory failure');
+    const selected = healthyOnly ? [75] : [72, 73, 74, 75];
+    return {
+      sections: [
+        { number: 1, activities: selected.map((id) => ({ type: 'page', name: 'Fictional lesson ' + id, link: lesson(id) })) },
+        { number: 2, activities: [{ type: 'page', name: 'Excluded fixture', link: lesson(76) }] },
+      ],
+    };
+  };
+  client.fetchWithAuth = async (url) => {
+    requested.push(url);
+    if (url === base + '/course/view.php?id=71') {
+      return { ok: true, text: async () => rootLogin ? '<input name="logintoken">' : '<h2>Fictional course</h2><div id="section-1">No overview images</div>' };
+    }
+    if (url === lesson(72)) throw new Error('Synthetic child fetch failed');
+    if (url === lesson(73)) return { ok: false, status: 503 };
+    if (url === lesson(74)) return { ok: true, text: async () => '<input name="logintoken"><img src="' + base + '/pluginfile.php/74/forbidden.png">' };
+    if (url === lesson(75)) return { ok: true, text: async () => healthyOnly ? '<p>Genuinely empty.</p>' : '<img src="' + image + '">' };
+    assert.fail('Unexpected request: ' + url);
+  };
+  client.downloadResource = async (url) => {
+    assert.equal(url, image);
+    downloads.push(url);
+    return { savedPath: path.join(dir, 'healthy.png'), size: 12 };
+  };
+  const counts = [];
+  const options = { deep: true, section: '1' };
+  const hooks = { onDiscoveryFailureCount: (count) => counts.push(count) };
+
+  const mixed = await client.downloadImagesFromTarget('course 71', dir, options, hooks);
+  assert.deepEqual(counts, [3]);
+  assert.deepEqual(requested, [base + '/course/view.php?id=71', ...[72, 73, 74, 75].map(lesson)]);
+  assert.deepEqual(downloads, [image]);
+  assert.equal(mixed.totalFound, 1);
+  assert.equal(mixed.downloadCount, 1);
+  assert.equal(mixed.skippedCount, 0);
+  assert.deepEqual(mixed.errors, []);
+  assert.deepEqual(Object.keys(mixed).sort(), ['destination', 'downloadCount', 'errors', 'images', 'skippedCount', 'target', 'title', 'totalFound']);
+  assert.deepEqual(await client.downloadImagesFromTarget('course 71', dir, options), mixed);
+  assert.deepEqual(counts, [3]);
+
+  healthyOnly = true;
+  const empty = await client.downloadImagesFromTarget('course 71', dir, options, hooks);
+  assert.equal(empty.totalFound, 0);
+  assert.deepEqual(empty.errors, []);
+  assert.deepEqual(counts, [3]);
+
+  rejectInventory = true;
+  const absentInventory = await client.downloadImagesFromTarget('course 71', dir, options, hooks);
+  assert.equal(absentInventory.totalFound, 0);
+  assert.deepEqual(absentInventory.errors, []);
+  assert.deepEqual(counts, [3, 1]);
+
+  rootLogin = true;
+  await assert.rejects(client.downloadImagesFromTarget('course 71', dir, options, hooks), /Session expired/);
+  assert.deepEqual(counts, [3, 1]);
+});
+
+
+test('forum image scan counts unavailable discussions only once per selected link', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-forum-img-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const base = 'https://fixture.invalid';
+  const client = new MoodleClient({ baseUrl: base });
+  const forum = base + '/mod/forum/view.php?id=71';
+  const thread = (id) => base + '/mod/forum/discuss.php?d=' + id;
+  const requests = [];
+  client.fetchWithAuth = async (url) => {
+    requests.push(url);
+    if (url === forum) {
+      return { ok: true, text: async () => [72, 72, 73].map((id) => '<a href="/mod/forum/discuss.php?d=' + id + '">Fictional thread</a>').join('') };
+    }
+    if (url === thread(72)) return { ok: true, text: async () => '<input name="logintoken"><img src="' + base + '/pluginfile.php/72/forbidden.png">' };
+    if (url === thread(73)) return { ok: true, text: async () => '<p>Genuinely empty.</p>' };
+    assert.fail('Unexpected request: ' + url);
+  };
+  client.downloadResource = async () => assert.fail('No image should download');
+  const counts = [];
+  const result = await client.downloadImagesFromTarget('forum 71', dir, {}, { onDiscoveryFailureCount: (count) => counts.push(count) });
+  assert.deepEqual(requests, [forum, thread(72), thread(73)]);
+  assert.deepEqual(counts, [1]);
+  assert.equal(result.totalFound, 0);
+  assert.deepEqual(result.errors, []);
+});
+
+test('images reports incomplete discovery without changing downloads or JSON', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-image-discovery-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const target = 'https://fixture.invalid/course/view.php?id=71';
+  const saved = { url: 'https://fixture.invalid/diagram.png', path: 'fictional/diagram.png', skipped: false };
+  function run(images, count, flags = []) {
+    const result = {
+      title: 'Fictional course', target, destination: 'fictional',
+      totalFound: images.length, downloadCount: images.length, skippedCount: 0, errors: [], images,
+    };
+    const setup = [
+      "import assert from 'node:assert/strict';",
+      "import { MoodleClient } from './lib/moodle-client.mjs';",
+      "const forbid = () => assert.fail('Unexpected network or authentication');",
+      "globalThis.fetch = forbid;",
+      "MoodleClient.prototype.init = async () => {};",
+      "MoodleClient.prototype.ensureAuthenticated = forbid;",
+      "MoodleClient.prototype.fetchWithAuth = forbid;",
+      "MoodleClient.prototype.downloadImagesFromTarget = async (target, dest, options, hooks) => {",
+      "  assert.equal(target, 'course 71'); assert.equal(options.deep, true);",
+      "  if (" + count + ") hooks?.onDiscoveryFailureCount?.(" + count + ");",
+      "  return " + JSON.stringify(result) + ";",
+      "};",
+      "process.argv = [process.execPath, 'bin/vsuee.mjs', 'images', 'course', '71', '--deep', '--quiet', ...process.argv.slice(1)];",
+      "await import('./bin/vsuee.mjs');",
+    ].join('\n');
+    const output = runVsueeCliFixture(dir, setup, flags);
+    assert.equal(output.status, 0, output.stderr);
+    assert.equal(output.stderr, '');
+    return { stdout: output.stdout, result };
+  }
+
+  const unavailable = run([], 1).stdout;
+  assert.match(unavailable, /Image scan incomplete for "Fictional course"/);
+  assert.match(unavailable, /Scan steps not completed:\s+1/);
+  assert.doesNotMatch(unavailable, /No matching images|Saved to:/);
+  const partial = run([saved], 2).stdout;
+  assert.match(partial, /Image scan incomplete for "Fictional course"/);
+  assert.match(partial, /Scan steps not completed:\s+2/);
+  assert.match(partial, /Downloaded:\s+1 new, 0 existing/);
+  assert.match(partial, /diagram\.png/);
+  const empty = run([], 0).stdout;
+  assert.match(empty, /No matching images for "Fictional course"/);
+  assert.doesNotMatch(empty, /Scan steps not completed/);
+  const { stdout, result } = run([saved], 1, ['--json']);
+  assert.deepEqual(JSON.parse(stdout), result);
+});
+
+test('images explains deep scan scope for pasted URLs without changing the target', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-image-url-scope-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const root = 'https://fixture.invalid/course/view.php?id=71';
+  const partialUrl = '/course/view.php?id=71';
+  const result = {
+    title: 'Fictional course', target: root, destination: 'fictional',
+    totalFound: 0, downloadCount: 0, skippedCount: 0, errors: [], images: [],
+  };
+
+  function run(parts, expectedTarget, flags = ['--deep']) {
+    const setup = [
+      "import assert from 'node:assert/strict';",
+      "import { MoodleClient } from './lib/moodle-client.mjs';",
+      "const forbid = () => assert.fail('Unexpected network or authentication');",
+      "globalThis.fetch = forbid;",
+      "MoodleClient.prototype.init = async () => {};",
+      "MoodleClient.prototype.ensureAuthenticated = forbid;",
+      "MoodleClient.prototype.fetchWithAuth = forbid;",
+      "MoodleClient.prototype.downloadImagesFromTarget = async (target, dest, options) => {",
+      "  assert.equal(target, " + JSON.stringify(expectedTarget) + ");",
+      "  assert.equal(options.deep, " + flags.includes('--deep') + ");",
+      "  return " + JSON.stringify(result) + ";",
+      "};",
+      "process.argv = [process.execPath, 'bin/vsuee.mjs', 'images', ..." +
+        JSON.stringify(parts) + ", ...process.argv.slice(1)];",
+      "await import('./bin/vsuee.mjs');",
+    ].join('\n');
+    const output = runVsueeCliFixture(dir, setup, flags);
+    assert.equal(output.status, 0, output.stderr);
+    assert.equal(output.stderr, '');
+    return output.stdout;
+  }
+
+  const hint = 'A pasted URL scans one page. Use a course ID or "course <id>" to scan child lessons.';
+  for (const url of [root, partialUrl, `  ${root}  `]) {
+    const stdout = run([url], url);
+    assert.ok(stdout.includes(hint), stdout);
+    assert.doesNotMatch(stdout, /deep scan enabled/i);
+  }
+  assert.ok(!run(['course', '71'], 'course 71').includes(hint));
+  assert.ok(!run(['71'], '71').includes(hint));
+  assert.ok(!run([root], root, []).includes(hint));
+  assert.deepEqual(JSON.parse(run([root], root, ['--deep', '--json'])), result);
+});
