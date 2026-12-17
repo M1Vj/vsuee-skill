@@ -1649,7 +1649,7 @@ async function main() {
         if (isJson) {
           console.log(JSON.stringify(diffResult, null, 2));
         } else {
-          console.log(sm.formatDiffReport(diffResult, { context: 'diff' }));
+          console.log(sm.formatDiffReport(diffResult, { context: 'diff', savedSnapshots: !live }));
         }
         break;
       }

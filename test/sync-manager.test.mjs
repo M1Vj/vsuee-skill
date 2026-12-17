@@ -1808,3 +1808,109 @@ test('automatic download failures are visible without printing private details',
     assert.doesNotMatch(result.stderr, /did not download/);
   });
 });
+
+const savedDiffManager = new SyncManager();
+const savedPrevious = { timestamp: '2026-01-01T00:00:00.000Z', courses: [], assignments: [] };
+const savedLatest = { ...savedPrevious, timestamp: '2026-01-01T00:15:00.000Z' };
+const savedDiffOptions = { context: 'diff', savedSnapshots: true };
+
+test('offline diff describes unchanged saved snapshots without implying a recent portal check', () => {
+  const diff = savedDiffManager.diffSnapshots(savedPrevious, savedLatest);
+  const json = JSON.stringify(diff);
+  assert.equal(diff.hasChanges, false);
+  assert.equal(diff.timeElapsedMs, 15 * 60 * 1000);
+  assert.equal(
+    savedDiffManager.formatDiffReport(diff, savedDiffOptions).trim(),
+    'No changes between saved snapshots. Latest saved capture: 2026-01-01T00:15:00.000Z. Moodle was not checked.',
+  );
+  assert.match(savedDiffManager.formatDiffReport(diff, { context: 'diff' }), /last checked 15 minutes ago/);
+  assert.equal(JSON.stringify(diff), json);
+});
+
+test('offline diff omits unavailable or invalid capture timestamps', () => {
+  for (const timestamp of [undefined, 'not a date', '2026-02-30T00:00:00.000Z']) {
+    const diff = savedDiffManager.diffSnapshots(savedPrevious, { ...savedLatest, timestamp });
+    assert.equal(
+      savedDiffManager.formatDiffReport(diff, savedDiffOptions).trim(),
+      'No changes between saved snapshots. Moodle was not checked.',
+    );
+  }
+});
+
+test('offline changes report the actual saved window, not an interval ago', () => {
+  const next = { ...savedLatest, courses: [{ id: 7, fullname: 'Demo', sections: [] }] };
+  const diff = savedDiffManager.diffSnapshots(savedPrevious, next);
+  assert.equal(diff.hasChanges, true);
+  const report = savedDiffManager.formatDiffReport(diff, savedDiffOptions);
+  assert.match(report, /Saved snapshots\. 2026-01-01T00:00:00\.000Z → 2026-01-01T00:15:00\.000Z\. Moodle was not checked\./);
+  assert.doesNotMatch(report, /15m ago/);
+  assert.match(savedDiffManager.formatDiffReport(diff, { context: 'diff' }), /Window: since 15m ago/);
+});
+
+test('plain CLI diff uses saved wording and keeps JSON shape without a portal request', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-saved-diff-'));
+  try {
+    const snapshots = path.join(home, '.config', 'vsuee', 'snapshots');
+    await fs.mkdir(snapshots, { recursive: true });
+    await Promise.all([
+      fs.writeFile(path.join(snapshots, 'previous.json'), JSON.stringify(savedPrevious)),
+      fs.writeFile(path.join(snapshots, 'latest.json'), JSON.stringify(savedLatest)),
+    ]);
+
+    const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url);
+    const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url);
+    const env = { HOME: home, USERPROFILE: home };
+    for (const key of ['PATH', 'Path', 'SystemRoot', 'ComSpec', 'TEMP', 'TMP', 'TMPDIR']) {
+      if (process.env[key] !== undefined) env[key] = process.env[key];
+    }
+
+    const run = args => {
+      const argv = JSON.stringify([process.execPath, fileURLToPath(cliUrl), ...args]);
+      const code = `
+        import assert from 'node:assert/strict';
+        let requests = 0;
+        globalThis.fetch = async () => { requests++; throw Error('Fixture forbids network'); };
+        const { MoodleClient } = await import(${JSON.stringify(clientUrl.href)});
+        MoodleClient.prototype.init = async () => {};
+        MoodleClient.prototype.ensureAuthenticated = async () => { throw Error('Unexpected auth'); };
+        MoodleClient.prototype.checkStatus = async () => { throw Error('Unexpected status'); };
+        process.on('beforeExit', () => assert.equal(requests, 0));
+        process.argv = ${argv};
+        await import(${JSON.stringify(cliUrl.href)});
+      `;
+      const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code], {
+        env, encoding: 'utf8', timeout: 10000,
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+
+    assert.equal(
+      run(['diff']).trim(),
+      'No changes between saved snapshots. Latest saved capture: 2026-01-01T00:15:00.000Z. Moodle was not checked.',
+    );
+    // Pre-change wire result for the same fixture (main 69afa530).
+    const expected = {
+      isInitial: false,
+      hasChanges: false,
+      totalChangeCount: 0,
+      oldTimestamp: '2026-01-01T00:00:00.000Z',
+      newTimestamp: '2026-01-01T00:15:00.000Z',
+      timeElapsedMs: 900000,
+      changes: {
+        coursesAdded: [], coursesRemoved: [], coursesUnhidden: [], coursesHidden: [],
+        sectionsAdded: [], sectionsRemoved: [], sectionsUnhidden: [], sectionsHidden: [],
+        sectionsRenamed: [], sectionsSummaryUpdated: [], sectionsReordered: [],
+        modulesAdded: [], modulesRemoved: [], modulesUpdated: [], modulesUnhidden: [], modulesHidden: [],
+        assignmentsAdded: [], assignmentsRemoved: [], deadlinesChanged: [], gradesUpdated: [],
+        submissionStatusChanged: [], timelineAdded: [], timelineChanged: [], timelineRemoved: [],
+      },
+    };
+    assert.deepEqual(JSON.parse(run(['diff', '--json'])), expected);
+    assert.equal(await fs.readFile(path.join(snapshots, 'previous.json'), 'utf8'), JSON.stringify(savedPrevious));
+    assert.equal(await fs.readFile(path.join(snapshots, 'latest.json'), 'utf8'), JSON.stringify(savedLatest));
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
