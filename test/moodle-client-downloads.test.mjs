@@ -20,6 +20,62 @@ import {
   parseContentDispositionFilename,
 } from '../lib/moodle-client.mjs';
 
+const folderNamesBase = 'https://example.invalid';
+const folderNamesUrl = folderNamesBase + '/mod/folder/view.php?id=7';
+const folderNamesFiles = [1, 2, 3].map(n => folderNamesBase + '/pluginfile.php/7/work/' + n + '.pdf');
+const folderNamesContents = ['first PDF', 'another version of the PDF', 'last PDF'];
+const folderNamesFixture = async (t, names, folderUrl = folderNamesUrl) => {
+  const client = new MoodleClient();
+  client.baseUrl = folderNamesBase;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-folder-names-'));
+  t.after(() => fs.rm(dir,{recursive:true,force:true}));
+  const seen = [];
+  client.fetchWithAuth = async url => {
+    seen.push(url);
+    if (url === folderUrl) return new Response(names.map((name,i)=>'<span class="fp-filename"><a href="'+folderNamesFiles[i]+'">'+name+'</a></span>').join(''), {headers:{'content-type':'text/html'}});
+    if (url === folderNamesBase + '/mod/resource/view.php?id=7') return new Response('', {status:404});
+    const i = folderNamesFiles.indexOf(url);
+    assert.ok(i>=0, 'unexpected synthetic URL');
+    const bytes=folderNamesContents[i];
+    return new Response(bytes,{headers:{'content-type':'application/pdf','content-length':String(Buffer.byteLength(bytes))}});
+  };
+  client.downloadAssignmentAttachments = async () => {
+    seen.push('assignment-probe');
+    return { files: [{name:'unrelated.pdf'}] };
+  };
+  return { client, dir, seen };
+};
+
+for (const [name, first, numeric, force, existing, resourceFolder] of [
+  ['extension added', 'Report', false, false, false],
+  ['exact duplicate', 'Report.pdf', false, false, false],
+  ['numeric fallback with force', 'Report', true, true, false],
+  ['numeric resource returns a folder listing', 'Report.pdf', true, false, false, true],
+  ['first name was already present and skipped', 'Report', false, false, true],
+]) {
+  test('rejects a duplicate output: '+name, async t => {
+    const resourceUrl = folderNamesBase + '/mod/resource/view.php?id=7';
+    const folderUrl = resourceFolder ? resourceUrl : folderNamesUrl;
+    const { client, dir, seen } = await folderNamesFixture(t, [first, 'Report.pdf', 'Later.pdf'], folderUrl);
+    if(existing) await fs.writeFile(path.join(dir,'Report.pdf'),folderNamesContents[0]);
+    let failure;
+    try { await client.downloadModule(numeric?'7':folderNamesUrl,dir,{force}); }
+    catch(err) { failure=err; }
+    const actual=await fs.readFile(path.join(dir,'Report.pdf'),'utf8');
+    assert.deepEqual({failure:failure?.code, committed:failure?.committedFileCount, bytes:actual, files:await fs.readdir(dir), seen}, {
+      failure:'FOLDER_OUTPUT_NAME_COLLISION', committed:existing?0:1, bytes:folderNamesContents[0], files:['Report.pdf'],
+      seen: [...(numeric && !resourceFolder ? [resourceUrl] : []), folderUrl, ...folderNamesFiles.slice(0, 2)],
+    });
+  });
+}
+test('keeps distinct output paths and listed count', async t => {
+  const {client,dir}=await folderNamesFixture(t,['Report','Other.pdf','Later.pdf']);
+  const r=await client.downloadModule(folderNamesUrl,dir);
+  assert.equal(r.fileCount,3);
+  assert.deepEqual((await fs.readdir(dir)).sort(),['Later.pdf','Other.pdf','Report.pdf']);
+  assert.equal(await fs.readFile(path.join(dir,'Report.pdf'),'utf8'),folderNamesContents[0]);
+});
+
 test('getExtensionFromMimeType returns correct extensions including media', () => {
   assert.equal(getExtensionFromMimeType('image/png'), '.png');
   assert.equal(getExtensionFromMimeType('image/jpeg; charset=utf-8'), '.jpg');
