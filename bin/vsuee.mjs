@@ -171,7 +171,13 @@ function escapeXml(value) {
 }
 
 function reportAutoDownloadFailures(summary) {
-  const failed = summary?.files.filter(file => Object.hasOwn(file, 'error')).length ?? 0;
+  const failures = summary?.files.filter(file => Object.hasOwn(file, 'error')) ?? [];
+  const blockedFolders = failures.filter(file => file.errorCode === 'FOLDER_OUTPUT_NAME_COLLISION');
+  if (blockedFolders.length > 0) {
+    const label = blockedFolders.length === 1 ? 'folder' : 'folders';
+    console.error(`${blockedFolders.length} course ${label} could not be downloaded completely because files have the same name. Open each affected folder in Moodle and save the conflicting files under different names.`);
+  }
+  const failed = failures.length - blockedFolders.length;
   if (failed > 0) {
     const files = failed === 1 ? 'file' : 'files';
     console.error(`${failed} course ${files} did not download. To try again, run vsuee download <course-id>.`);

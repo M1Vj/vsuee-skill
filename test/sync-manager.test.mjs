@@ -419,6 +419,38 @@ test('SyncManager autoDownloadNewMaterials collects from unhidden and updated it
   assert.match(downloadedUrls[1].targetPath, /2_Topic 2[\/\\]Unhide1\.pdf/);
 });
 
+test('autoDownloadNewMaterials preserves a typed partial folder result', async () => {
+  const sm = new SyncManager();
+  const failed = { id: 7, courseId: 45, type: 'folder', name: 'Reports', courseName: 'Sample', link: 'https://example.invalid/folder' };
+  const okay = { ...failed, id: 8, type: 'resource', name: 'Other.pdf', link: 'https://example.invalid/other' };
+  let calls = 0;
+  const client = {
+    downloadResource: async (url, dest) => {
+      calls++;
+      if (url === failed.link) {
+        throw Object.assign(new Error('Synthetic partial folder error'), {
+          code: 'FOLDER_OUTPUT_NAME_COLLISION', committedFileCount: 2,
+        });
+      }
+      assert.equal(url, okay.link);
+      return { savedPath: dest, size: 4, skipped: false };
+    },
+  };
+  const summary = await sm.autoDownloadNewMaterials(client, {
+    hasChanges: true, changes: { modulesAdded: [failed, okay] },
+  }, os.tmpdir());
+  assert.equal(calls, 2);
+  assert.equal(summary.downloaded, 1, 'a partial folder is not counted as completed');
+  assert.deepEqual(summary.files.find(item => item.moduleId === 7), {
+    module: 'Reports', course: 'Sample', error: 'Synthetic partial folder error',
+    errorCode: 'FOLDER_OUTPUT_NAME_COLLISION', courseId: 45, moduleId: 7, committedFileCount: 2,
+  });
+  assert.deepEqual(await sm.autoDownloadNewMaterials(client, { hasChanges: false }, os.tmpdir()), {
+    downloaded: 0, files: [],
+  });
+  assert.equal(calls, 2, 'unchanged observations do not retry the collision');
+});
+
 test('SyncManager autoDownloadNewMaterials refreshes files revealed and changed together', async (t) => {
   for (const type of ['resource', 'folder']) {
     await t.test(type, async () => {
@@ -1798,6 +1830,19 @@ test('automatic download failures are visible without printing private details',
         assert.doesNotMatch(result.stdout + result.stderr, /fixture-private-/);
       });
     }
+  }
+
+  const collision = { ...failed, errorCode: 'FOLDER_OUTPUT_NAME_COLLISION', committedFileCount: 2 };
+  for (const command of ['sync', 'watch']) {
+    await t.test(`${command}: separates a filename collision from transient failures`, () => {
+      const onlyCollision = run(command, [collision]);
+      assert.match(onlyCollision.stderr, /same name.*save the conflicting files under different names/);
+      assert.doesNotMatch(onlyCollision.stderr, /vsuee download <course-id>|fixture-private-/);
+      const mixed = run(command, [collision, failed]);
+      assert.match(mixed.stderr, /1 course folder could not be downloaded completely/);
+      assert.match(mixed.stderr, /1 course file did not download.*vsuee download <course-id>/);
+      assert.doesNotMatch(mixed.stderr, /fixture-private-/);
+    });
   }
 
   await t.test('sync JSON is unchanged and has no text warning', () => {
