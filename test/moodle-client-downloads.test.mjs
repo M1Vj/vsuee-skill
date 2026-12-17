@@ -79,6 +79,114 @@ test('MoodleClient extractImagesFromHtml extracts lazy-loaded, srcset, and conte
   assert.ok(contentImages.some(i => i.url.includes('full_graph.svg')));
 });
 
+test('numeric module lookup preserves a temporary folder failure and normal discovery', async t => {
+  const host = 'https://example.invalid/moodle';
+  const resource = host + '/mod/resource/view.php?id=71';
+  const folder = host + '/mod/folder/view.php?id=71';
+  const child = host + '/pluginfile.php/71/resource/Sample.pdf';
+  const payload = 'synthetic PDF bytes';
+  const fallbackResult = { files: [{ name: 'Assignment.pdf' }] };
+
+  for (const entry of [
+    { name: 'resource 404 then folder 503', resourceStatus: 404, folderStatus: 503, stop: true },
+    { name: 'resource 404 then folder succeeds', resourceStatus: 404, folderStatus: 200, successfulFolder: true },
+    { name: 'folder child 503 is not a folder-view 503', resourceStatus: 404, folderStatus: 200, childStatus: 503 },
+    { name: 'two missing modules still find an assignment', resourceStatus: 404, folderStatus: 404 },
+    { name: 'untyped error text does not change discovery', resourceStatus: 404, rawError: new Error('Synthetic HTTP 503-shaped error') },
+    { name: 'other upstream resource status is unchanged', resourceStatus: 403, folderStatus: 503 },
+  ]) {
+    await t.test(entry.name, async t => {
+      const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-module-status-'));
+      t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+      const dest = path.join(tmp, 'download');
+      const client = new MoodleClient();
+      client.baseUrl = host;
+      const ids = [];
+      let folderResponse;
+      client.fetchWithAuth = async url => {
+        ids.push(url);
+        if (url === resource) return new Response('', { status: entry.resourceStatus });
+        if (url === folder) {
+          if (entry.rawError) throw entry.rawError;
+          folderResponse = new Response(
+            (entry.successfulFolder || entry.childStatus) ? '<span class="fp-filename"><a href="' + child + '">Sample.pdf</a></span>' : '<p>Fixture response</p>',
+            { status: entry.folderStatus, headers: { 'content-type': 'text/html' } },
+          );
+          return folderResponse;
+        }
+        assert.equal(url, child);
+        if (entry.childStatus) return new Response('', { status: entry.childStatus });
+        return new Response(payload, { headers: { 'content-type': 'application/pdf' } });
+      };
+      client.downloadAssignmentAttachments = async id => {
+        ids.push('assignment:' + id);
+        return fallbackResult;
+      };
+
+      if (entry.stop) {
+        await assert.rejects(client.downloadModule('71', dest), /folder.*HTTP 503.*try again later/i);
+        assert.deepEqual(ids, [resource, folder]);
+        assert.equal(folderResponse.bodyUsed, false);
+        await assert.rejects(fs.stat(dest), { code: 'ENOENT' });
+      } else if (entry.successfulFolder) {
+        const result = await client.downloadModule('71', dest);
+        assert.equal(result.type, 'folder');
+        assert.equal(result.fileCount, 1);
+        assert.equal(await fs.readFile(path.join(dest, 'Sample.pdf'), 'utf8'), payload);
+        assert.deepEqual(ids, [resource, folder, child]);
+      } else {
+        assert.deepEqual(await client.downloadModule('71', dest), { id: '71', type: 'assign', ...fallbackResult });
+        assert.deepEqual(ids, [resource, folder, ...(entry.childStatus ? [child] : []), 'assignment:71']);
+      }
+    });
+  }
+
+  await t.test('numeric CLI text and JSON report a retryable folder error', async t => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-module-status-cli-'));
+    t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+    const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url).href;
+    const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url).href;
+    const commands = [
+      ['file', ['file', '71']],
+      ['download-mod', ['download', '--mod', '71']],
+    ];
+    const cases = commands.flatMap(([name, args]) => [
+      [name + '-text', args, false],
+      [name + '-json', args, true],
+    ]);
+    for (const [name, args, json] of cases) {
+      const dest = path.join(tmp, name);
+      const script = `
+        import assert from 'node:assert/strict';
+        import { MoodleClient } from ${JSON.stringify(clientUrl)};
+        globalThis.fetch = () => { throw Error('Unexpected outgoing request'); };
+        let calls = 0;
+        MoodleClient.prototype.init = async function() { this.baseUrl = ${JSON.stringify(host)}; };
+        MoodleClient.prototype.fetchWithAuth = async url => {
+          assert.equal(url, [${JSON.stringify(resource)}, ${JSON.stringify(folder)}][calls++]);
+          return new Response('', { status: calls === 1 ? 404 : 503 });
+        };
+        MoodleClient.prototype.downloadAssignmentAttachments = async () => { throw Error('Unexpected assignment lookup'); };
+        process.on('exit', () => assert.equal(calls, 2));
+        process.argv = [process.execPath, 'vsuee', ...${JSON.stringify([...args, '--dest', dest, ...(json ? ['--json'] : [])])}];
+        await import(${JSON.stringify(cliUrl)});
+      `;
+      const env = { ...process.env, HOME: tmp, USERPROFILE: tmp };
+      delete env.NODE_OPTIONS;
+      delete env.NODE_TEST_CONTEXT;
+      const r = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { env, encoding: 'utf8', timeout: 10_000 });
+      assert.ifError(r.error);
+      assert.equal(r.status, 1);
+      if (json) assert.equal(r.stdout, '');
+      else assert.doesNotMatch(r.stdout, /Download completed/);
+      const message = json ? JSON.parse(r.stderr).message : r.stderr;
+      assert.match(message, /folder.*HTTP 503.*try again later/i);
+      assert.doesNotMatch(message, /example\.invalid|HTTP 404/);
+      await assert.rejects(fs.stat(dest), { code: 'ENOENT' });
+    }
+  });
+});
+
 test('MoodleClient downloadResource handles base64 data URIs without ENAMETOOLONG', async () => {
   const client = new MoodleClient();
   const tmpDir = path.join(os.tmpdir(), `test_data_uri_${Date.now()}`);
