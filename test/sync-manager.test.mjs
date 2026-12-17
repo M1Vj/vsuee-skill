@@ -1847,7 +1847,7 @@ test('offline changes report the actual saved window, not an interval ago', () =
   assert.match(savedDiffManager.formatDiffReport(diff, { context: 'diff' }), /Window: since 15m ago/);
 });
 
-test('plain CLI diff uses saved wording and keeps JSON shape without a portal request', async () => {
+test('plain CLI diff uses saved wording and keeps JSON shape without a portal request', async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-saved-diff-'));
   try {
     const snapshots = path.join(home, '.config', 'vsuee', 'snapshots');
@@ -1910,6 +1910,37 @@ test('plain CLI diff uses saved wording and keeps JSON shape without a portal re
     assert.deepEqual(JSON.parse(run(['diff', '--json'])), expected);
     assert.equal(await fs.readFile(path.join(snapshots, 'previous.json'), 'utf8'), JSON.stringify(savedPrevious));
     assert.equal(await fs.readFile(path.join(snapshots, 'latest.json'), 'utf8'), JSON.stringify(savedLatest));
+
+    await t.test('one saved file does not establish a comparison or mutate the initial JSON contract', async () => {
+      const previousPath = path.join(snapshots, 'previous.json');
+      const latestPath = path.join(snapshots, 'latest.json');
+      await fs.unlink(previousPath);
+      const latest = { ...savedLatest, courseCount: 0 };
+      const bytes = JSON.stringify(latest);
+      await fs.writeFile(latestPath, bytes);
+      assert.equal(
+        run(['diff']).trim(),
+        'No previous saved snapshot available. No comparison was made. Latest saved capture: 2026-01-01T00:15:00.000Z. Moodle was not checked.',
+      );
+      assert.deepEqual(JSON.parse(run(['diff', '--json'])), {
+        isInitial: true,
+        hasChanges: false,
+        summary: 'Baseline snapshot established with 0 courses and 0 activities.',
+        timestamp: '2026-01-01T00:15:00.000Z',
+        changes: expected.changes,
+      });
+      assert.equal(await fs.readFile(latestPath, 'utf8'), bytes);
+      assert.deepEqual(await fs.readdir(snapshots), ['latest.json']);
+
+      const invalid = JSON.stringify({ ...latest, timestamp: '2026-02-30T00:00:00.000Z' });
+      await fs.writeFile(latestPath, invalid);
+      assert.equal(
+        run(['diff']).trim(),
+        'No previous saved snapshot available. No comparison was made. Moodle was not checked.',
+      );
+      assert.equal(await fs.readFile(latestPath, 'utf8'), invalid);
+      assert.deepEqual(await fs.readdir(snapshots), ['latest.json']);
+    });
   } finally {
     await fs.rm(home, { recursive: true, force: true });
   }
