@@ -581,6 +581,63 @@ function runVsueeCliFixture(home, setup, args) {
   return output;
 }
 
+test('numeric download reports failed attachments without hiding saved or existing files', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-download-result-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const failure = { error: 'https://fixture.invalid/token/DO_NOT_ECHO_73' };
+  const saved = { name: 'Lesson.pdf', path: 'fictional/Lesson.pdf', skipped: false };
+  const existing = { name: 'Notes.pdf', path: 'fictional/Notes.pdf', skipped: true };
+  const run = (files, flags = []) => {
+    const result = {
+      type: 'assign', title: 'Fictional assignment', destination: 'fictional',
+      files, errors: files.filter(file => Object.hasOwn(file, 'error')),
+    };
+    const setup = `
+      import assert from 'node:assert/strict';
+      import { MoodleClient } from './lib/moodle-client.mjs';
+      const forbid = () => { throw Error('Unexpected network or auth'); };
+      globalThis.fetch = forbid;
+      MoodleClient.prototype.init = async () => {};
+      MoodleClient.prototype.ensureAuthenticated = forbid;
+      MoodleClient.prototype.fetchWithAuth = forbid;
+      MoodleClient.prototype.downloadModule = async id => {
+        assert.equal(id, '71');
+        return ${JSON.stringify(result)};
+      };
+      process.argv = [process.execPath, 'bin/vsuee.mjs', 'download', '--mod', '71', ...process.argv.slice(1)];
+      await import('./bin/vsuee.mjs');
+    `;
+    const output = runVsueeCliFixture(dir, setup, flags);
+    assert.equal(output.status, 0, output.stderr);
+    assert.equal(output.stderr, '');
+    return { output, result };
+  };
+
+  const all = run([failure]).output.stdout;
+  assert.match(all, /Download failed: Fictional assignment/);
+  assert.match(all, /Failed:\s+1 attachment\(s\)/);
+  assert.doesNotMatch(all, /Download completed|Saved to/);
+
+  const mixed = run([saved, failure, existing]).output.stdout;
+  assert.match(mixed, /Download incomplete: Fictional assignment/);
+  assert.match(mixed, /Downloaded:\s+1 file\(s\)/);
+  assert.match(mixed, /Existing:\s+1 file\(s\)/);
+  assert.match(mixed, /Failed:\s+1 attachment\(s\)/);
+  assert.match(mixed, /Lesson\.pdf/);
+  assert.match(mixed, /Notes\.pdf.*\[existing\]/);
+
+  const skip = run([existing]).output.stdout;
+  assert.match(skip, /Download completed: Fictional assignment/);
+  assert.match(skip, /Existing:\s+1 file\(s\)/);
+  assert.doesNotMatch(skip, /Failed:/);
+  for (const text of [all, mixed, skip]) {
+    assert.doesNotMatch(text, /undefined \(undefined\)|DO_NOT_ECHO_73|fixture\.invalid/);
+  }
+
+  const { output, result } = run([saved, failure], ['--json']);
+  assert.deepEqual(JSON.parse(output.stdout), result);
+});
+
 test('assignments --pending keeps drafts and unsubmitted work visible', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-pending-cli-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

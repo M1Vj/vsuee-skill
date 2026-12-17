@@ -1479,6 +1479,24 @@ async function main() {
           const result = await client.downloadModule(modId, dest, { force, typeFilter: type });
           if (isJson) {
             console.log(JSON.stringify(result, null, 2));
+          } else if (/^\d+$/.test(modId.trim()) && result.type === 'assign' && Array.isArray(result.files)) {
+            const available = result.files.filter(file => !Object.hasOwn(file, 'error'));
+            const failed = result.files.length - available.length;
+            const existing = available.filter(file => file.skipped).length;
+            const status = failed
+              ? (available.length ? 'Download incomplete' : 'Download failed')
+              : 'Download completed';
+            console.log(`\n${status}: ${result.title || modId}`);
+            if (available.length) {
+              console.log(`Saved to:     ${result.destination}`);
+              console.log(`Downloaded:   ${available.length - existing} file(s)`);
+              if (existing) console.log(`Existing:     ${existing} file(s)`);
+              for (const file of available) {
+                console.log(`  - ${file.name} (${file.path})${file.skipped ? ' [existing]' : ''}`);
+              }
+            }
+            if (failed) console.log(`Failed:       ${failed} attachment(s)`);
+            console.log('');
           } else {
             console.log(`\nDownload completed: ${result.name || result.title || modId}`);
             console.log(`Saved to:     ${result.savedPath || result.destination}`);
