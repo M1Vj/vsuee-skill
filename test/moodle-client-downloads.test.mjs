@@ -2550,3 +2550,73 @@ test('images explains deep scan scope for pasted URLs without changing the targe
   assert.ok(!run([root], root, []).includes(hint));
   assert.deepEqual(JSON.parse(run([root], root, ['--deep', '--json'])), result);
 });
+
+test('folder archive uses the effective folder URL and preserves the same ZIP bytes', async (t) => {
+  const baseUrl = 'https://fixture.invalid/moodle';
+  const requested = baseUrl + '/mod/folder/view.php?id=101';
+  const moved = baseUrl + '/fixtures/folder/view.php?id=101';
+  const originalZip = baseUrl + '/mod/folder/download_folder.php?id=101';
+  const movedZip = baseUrl + '/fixtures/folder/download_folder.php?id=101&forceview=1';
+  const archive = Buffer.alloc(22);
+  archive.writeUInt32LE(0x06054b50); // Synthetic empty ZIP end-of-central-directory record.
+
+  const cases = [
+    { name: 'absolute link control', href: originalZip, expected: originalZip },
+    { name: 'scheme-relative HTTPS control', href: originalZip.slice('https:'.length), expected: originalZip },
+    { name: 'root-relative link on a subpath install', href: '/moodle/mod/folder/download_folder.php?id=101', expected: originalZip },
+    { name: 'bare form action uses the final folder directory', href: 'download_folder.php?id=101&amp;forceview=1', form: true, finalUrl: moved, expected: movedZip },
+    { name: 'bare link with empty Response.url falls back to requested directory', href: 'download_folder.php?id=101', expected: originalZip },
+    { name: 'relative archive after foreign HTML redirect fails before archive fetch', href: './download_folder.php?id=101', finalUrl: 'https://different.invalid/folder/view.php?id=101', error: /cross-origin redirect/ },
+    { name: 'same-origin sign-in HTML is not saved as ZIP', href: originalZip, expected: originalZip, login: true, error: /HTML page|session|authentication/i },
+  ];
+
+  for (const entry of cases) {
+    await t.test(entry.name, async () => {
+      const destination = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-folder-archive-'));
+      try {
+        const client = new MoodleClient({ baseUrl });
+        const requests = [];
+        client.fetchWithAuth = async (url, options) => {
+          requests.push(url);
+          assert.equal(options.redirect, 'follow');
+          if (requests.length === 1) {
+            assert.equal(url, requested);
+            const link = entry.form ? `<form action="${entry.href}"></form>` : `<a href="${entry.href}">ZIP</a>`;
+            const response = new Response(link, { headers: { 'content-type': 'text/html' } });
+            if (entry.finalUrl) Object.defineProperty(response, 'url', { value: entry.finalUrl });
+            return response;
+          }
+
+          assert.equal(requests.length, 2);
+          assert.equal(url, entry.expected);
+          return entry.login
+            ? new Response('<form action="/login/index.php"><input name="username"><input name="password"></form>', {
+                headers: { 'content-type': 'text/html' },
+              })
+            : new Response(archive, {
+                headers: {
+                  'content-type': 'application/zip',
+                  'content-disposition': 'attachment; filename="materials.zip"',
+                  'content-length': String(archive.length),
+                },
+              });
+        };
+
+        if (entry.error) {
+          await assert.rejects(client.downloadModule('folder 101', destination), entry.error);
+          assert.deepEqual(await fs.readdir(destination), []);
+        } else {
+          const result = await client.downloadModule('folder 101', destination);
+          assert.equal(result.type, 'folder');
+          assert.equal(result.name, 'materials.zip');
+          assert.equal(result.size, archive.length);
+          assert.deepEqual(await fs.readdir(destination), ['materials.zip']);
+          assert.deepEqual(await fs.readFile(result.savedPath), archive);
+        }
+        assert.deepEqual(requests, entry.expected ? [requested, entry.expected] : [requested]);
+      } finally {
+        await fs.rm(destination, { recursive: true, force: true });
+      }
+    });
+  }
+});
