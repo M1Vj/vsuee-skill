@@ -933,6 +933,37 @@ test('a malformed historical snapshot cannot masquerade as missing when reading 
   });
 });
 
+test('saved course inventories must be arrays of objects when provided', async () => {
+  await withCollectionManager(async sm => {
+    const snapshot = collectionBaseline();
+    const missing = { ...snapshot };
+    delete missing.courses;
+    const empty = { ...snapshot, courses: [] };
+    for (const [file, name, read] of [
+      [sm.latestFile, 'latest.json', () => sm.getLatestSnapshot()],
+      [sm.previousFile, 'previous.json', () => sm.getPreviousSnapshot()],
+    ]) {
+      for (const courses of [null, {}, [null], [[]], [42]]) {
+        const raw = JSON.stringify({ ...snapshot, courses, marker: 'private-fixture-marker' });
+        await fs.writeFile(file, raw);
+        const expected = 'Invalid snapshot "' + name + '". Preserve a backup before rebuilding the snapshot.';
+        await assert.rejects(read(), { message: expected });
+        if (file === sm.latestFile) await assert.rejects(sm.saveSnapshot(snapshot), { message: expected });
+        assert.equal(await fs.readFile(file, 'utf8'), raw);
+      }
+      for (const allowed of [snapshot, empty, missing]) {
+        await fs.writeFile(file, JSON.stringify(allowed));
+        assert.deepEqual(await read(), allowed);
+      }
+    }
+
+    const removal = sm.diffSnapshots(snapshot, empty);
+    assert.deepEqual(removal.changes.coursesRemoved.map(course => course.id), snapshot.courses.map(course => course.id));
+    assert.equal(sm.diffSnapshots(missing, empty).hasChanges, false);
+    assert.deepEqual((await fs.readdir(sm.snapshotsDir)).sort(), ['latest.json', 'previous.json']);
+  });
+});
+
 test('failed snapshot publication leaves the authoritative latest snapshot unchanged', async () => {
   await withCollectionManager(async sm => {
     const base = collectionBaseline();
