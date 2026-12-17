@@ -49,6 +49,10 @@ test('test:all discovers only top-level test files and passes test files from a 
     "});",
   ].join('\n'));
   files.write('.hidden.test.mjs', "throw new Error('unexpected hidden execution');");
+  files.write('literal [x].test.mjs',
+    "import test from 'node:test'; test('offline bracket fixture', () => {}); test('offline todo fixture', { todo: true }, () => { throw new Error('intentional todo'); });");
+  files.write('literal x.test.mjs',
+    "import test from 'node:test'; test('offline neighbor fixture', () => {});");
   files.write('helper.mjs', "throw new Error('unexpected helper execution');");
   mkdirSync(path.join(files.testDir, 'nested.test.mjs'));
   files.write('nested.test.mjs/inner.test.mjs', "throw new Error('unexpected nested execution');");
@@ -58,12 +62,14 @@ test('test:all discovers only top-level test files and passes test files from a 
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /offline a fixture/u);
   assert.match(result.stdout, /offline z fixture/u);
+  assert.equal(result.stdout.match(/offline bracket fixture/gu)?.length, 1);
+  assert.equal(result.stdout.match(/offline neighbor fixture/gu)?.length, 1);
   assert.doesNotMatch(result.stdout + result.stderr, /unexpected (helper|nested|hidden) execution/u);
 });
 
 test('test:all propagates the Node test failure exit status', (t) => {
   const files = fixture(t);
-  files.write('failing.test.mjs',
+  files.write('failing [literal].test.mjs',
     "import test from 'node:test'; test('offline failure fixture', () => { throw new Error('intentional fixture failure'); });");
   const result = files.run();
   assert.ifError(result.error);

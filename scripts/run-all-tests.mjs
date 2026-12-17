@@ -15,6 +15,23 @@ const files = readdirSync(testDir, { withFileTypes: true })
 if (files.length === 0) {
   console.error('No test/*.test.mjs files found.');
   process.exitCode = 1;
+} else if (
+  Number(process.versions.node.split('.')[0]) >= 21 &&
+  files.some((file) => [...'[]*?{}()\\'].some((character) => file.includes(character)))
+) {
+  // Newer CLI runners interpret file arguments as patterns. Use literal files here.
+  const { run } = await import('node:test');
+  const { tap } = await import('node:test/reporters');
+  const { pipeline } = await import('node:stream/promises');
+  process.chdir(root);
+  const stream = run({ files: files.map((file) => path.join(root, file)) });
+  stream.on('test:fail', ({ todo }) => {
+    if (todo === undefined || todo === false) process.exitCode = 1;
+  });
+  stream.on('test:summary', ({ success }) => {
+    if (success === false) process.exitCode = 1;
+  });
+  await pipeline(stream.compose(tap), process.stdout, { end: false });
 } else {
   const result = spawnSync(process.execPath, ['--test', ...files], {
     cwd: root,
