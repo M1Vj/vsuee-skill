@@ -1967,3 +1967,52 @@ test('iCalendar export preserves native \\n escapes without double-escaping and 
   assert.match(written, /DESCRIPTION:Line 1\\nLine 2\\\\end/);
   assert.doesNotMatch(written, /DESCRIPTION:Line 1\\\\n/);
 });
+
+test('course download summary distinguishes failed, partial, and empty results', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-course-result-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  function run(downloadCount, skippedCount, failures, flags = []) {
+    const result = {
+      course: 'Fictional course', destination: 'fictional', downloadCount, skippedCount,
+      errors: Array.from({ length: failures }, () => ({
+        module: 'Fictional item', error: 'Synthetic read refused',
+      })),
+    };
+    const setup = [
+      "import assert from 'node:assert/strict';",
+      "import { MoodleClient } from './lib/moodle-client.mjs';",
+      "const forbid = () => assert.fail('Unexpected network or authentication');",
+      "globalThis.fetch = forbid;",
+      "MoodleClient.prototype.init = async () => {};",
+      "MoodleClient.prototype.ensureAuthenticated = forbid;",
+      "MoodleClient.prototype.fetchWithAuth = forbid;",
+      "MoodleClient.prototype.downloadModule = forbid;",
+      "MoodleClient.prototype.downloadCourseMaterials = async id => { assert.equal(id, '71'); return " +
+        JSON.stringify(result) + "; };",
+      "process.argv = [process.execPath, 'bin/vsuee.mjs', 'download', '71', '--quiet', ...process.argv.slice(1)];",
+      "await import('./bin/vsuee.mjs');",
+    ].join('\n');
+    const output = runVsueeCliFixture(dir, setup, flags);
+    assert.equal(output.status, 0, output.stderr);
+    assert.equal(output.stderr, '');
+    return { stdout: output.stdout, result };
+  }
+  for (const [saved, existing, failed, status] of [
+    [0, 0, 2, 'Download failed'],
+    [1, 1, 1, 'Download incomplete'],
+    [0, 2, 1, 'Download incomplete'],
+    [0, 2, 0, 'Download completed'],
+    [0, 0, 0, 'No matching course materials'],
+    [2, 0, 0, 'Download completed'],
+  ]) {
+    const { stdout } = run(saved, existing, failed);
+    assert.ok(stdout.includes(status + ' for "Fictional course"'));
+    assert.ok(stdout.includes('Downloaded:   ' + saved + ' files'));
+    assert.equal(stdout.includes('Saved to:'), saved + existing > 0);
+    assert.equal(stdout.includes('Failed items:'), failed > 0);
+    if (existing) assert.ok(stdout.includes('Skipped:      ' + existing + ' identical files'));
+    if (failed) assert.ok(stdout.includes('Fictional item: Synthetic read refused'));
+  }
+  const { stdout, result } = run(0, 0, 2, ['--json']);
+  assert.deepEqual(JSON.parse(stdout), result);
+});
