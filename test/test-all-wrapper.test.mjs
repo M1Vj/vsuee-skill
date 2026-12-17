@@ -62,8 +62,8 @@ test('test:all discovers only top-level test files and passes test files from a 
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /offline a fixture/u);
   assert.match(result.stdout, /offline z fixture/u);
-  assert.equal(result.stdout.match(/offline bracket fixture/gu)?.length, 1);
-  assert.equal(result.stdout.match(/offline neighbor fixture/gu)?.length, 1);
+  assert.equal(result.stdout.match(/^[ \t]*ok \d+ - offline bracket fixture[ \t]*$/gmu)?.length, 1);
+  assert.equal(result.stdout.match(/^[ \t]*ok \d+ - offline neighbor fixture[ \t]*$/gmu)?.length, 1);
   assert.doesNotMatch(result.stdout + result.stderr, /unexpected (helper|nested|hidden) execution/u);
 });
 
