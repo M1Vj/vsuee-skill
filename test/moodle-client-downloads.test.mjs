@@ -2312,3 +2312,73 @@ test('course reports preserve failed attachment names without changing explicit 
   assert.equal(explicit.files.find((file) => !file.error)?.name, 'worked.pdf');
   assert.deepEqual(seen.sort(), ['/opaque.pdf', '/rubric.pdf', '/unsafe.pdf', '/worked.pdf']);
 });
+
+test('image extraction reports failed, partial, empty, and cached outcomes accurately', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-image-result-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  function run(totalFound, downloadCount, skippedCount, failures, flags = []) {
+    const errors = Array.from({ length: failures }, (_, index) => ({
+      url: 'https://example.invalid/refused-' + index + '.png',
+      error: 'Synthetic image read refused',
+    }));
+    const result = {
+      title: 'Fictional lesson',
+      target: 'https://example.invalid/page',
+      destination: 'fictional-images',
+      totalFound,
+      downloadCount,
+      skippedCount,
+      errors,
+      images: [...Array.from({ length: downloadCount + skippedCount }, (_, index) => ({
+        url: 'https://example.invalid/image-' + index + '.png',
+        path: 'fictional-images/image-' + index + '.png',
+        skipped: index >= downloadCount,
+      })), ...errors],
+    };
+    const setup = [
+      "import assert from 'node:assert/strict';",
+      "import { MoodleClient } from './lib/moodle-client.mjs';",
+      "const forbid = () => assert.fail('Unexpected network or authentication');",
+      "globalThis.fetch = forbid;",
+      "MoodleClient.prototype.init = async () => {};",
+      "MoodleClient.prototype.ensureAuthenticated = forbid;",
+      "MoodleClient.prototype.fetchWithAuth = forbid;",
+      "MoodleClient.prototype.downloadImagesFromTarget = async target => { assert.equal(target, 'page 71'); return " +
+        JSON.stringify(result) + "; };",
+      "process.argv = [process.execPath, 'bin/vsuee.mjs', 'images', 'page', '71', '--quiet', ...process.argv.slice(1)];",
+      "await import('./bin/vsuee.mjs');",
+    ].join('\n');
+    const output = runVsueeCliFixture(dir, setup, flags);
+    assert.equal(output.status, 0, output.stderr);
+    assert.equal(output.stderr, '');
+    return { stdout: output.stdout, result };
+  }
+
+  for (const [found, saved, existing, failed, headline] of [
+    [2, 0, 0, 2, 'Image extraction failed'],
+    [2, 1, 0, 1, 'Image extraction incomplete'],
+    [0, 0, 0, 0, 'No matching images'],
+    [2, 0, 2, 0, 'Image extraction completed'],
+  ]) {
+    const { stdout } = run(found, saved, existing, failed);
+    assert.ok(stdout.includes(headline + ' for "Fictional lesson"'), stdout);
+    assert.match(stdout, new RegExp('Found:\\s+' + found + ' image\\(s\\)'));
+    assert.match(stdout, new RegExp('Downloaded:\\s+' + saved + ' new, ' + existing + ' existing'));
+    assert.equal(stdout.includes('Saved to:'), saved + existing > 0);
+    assert.equal(stdout.includes('Failed items:'), failed > 0);
+    const listings = stdout.split('\nDownloaded Images:\n');
+    assert.equal(listings.length, saved + existing ? 2 : 1);
+    if (saved + existing) {
+      const itemLines = listings[1].split('\n').filter((line) => line.startsWith('  • '));
+      assert.equal(itemLines.length, saved + existing);
+      assert.ok(itemLines.every((line) => !line.includes('refused-')), listings[1]);
+      assert.ok(itemLines[0].includes('image-0.png'));
+    }
+    if (failed) {
+      assert.match(stdout, new RegExp('Failed items:\\s+' + failed));
+      assert.ok(stdout.includes('https://example.invalid/refused-0.png: Synthetic image read refused'));
+    }
+  }
+  const { stdout, result } = run(2, 0, 0, 2, ['--json']);
+  assert.deepEqual(JSON.parse(stdout), result);
+});
