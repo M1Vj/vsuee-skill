@@ -1838,7 +1838,7 @@ test('offline diff omits unavailable or invalid capture timestamps', () => {
 });
 
 test('offline changes report the actual saved window, not an interval ago', () => {
-  const next = { ...latest, courses: [{ id: 7, fullname: 'Demo', sections: [] }] };
+  const next = { ...savedLatest, courses: [{ id: 7, fullname: 'Demo', sections: [] }] };
   const diff = savedDiffManager.diffSnapshots(savedPrevious, next);
   assert.equal(diff.hasChanges, true);
   const report = savedDiffManager.formatDiffReport(diff, savedDiffOptions);
@@ -1890,7 +1890,23 @@ test('plain CLI diff uses saved wording and keeps JSON shape without a portal re
       run(['diff']).trim(),
       'No changes between saved snapshots. Latest saved capture: 2026-01-01T00:15:00.000Z. Moodle was not checked.',
     );
-    const expected = JSON.parse(JSON.stringify(savedDiffManager.diffSnapshots(savedPrevious, savedLatest)));
+    // Pre-change wire result for the same fixture (main 69afa530).
+    const expected = {
+      isInitial: false,
+      hasChanges: false,
+      totalChangeCount: 0,
+      oldTimestamp: '2026-01-01T00:00:00.000Z',
+      newTimestamp: '2026-01-01T00:15:00.000Z',
+      timeElapsedMs: 900000,
+      changes: {
+        coursesAdded: [], coursesRemoved: [], coursesUnhidden: [], coursesHidden: [],
+        sectionsAdded: [], sectionsRemoved: [], sectionsUnhidden: [], sectionsHidden: [],
+        sectionsRenamed: [], sectionsSummaryUpdated: [], sectionsReordered: [],
+        modulesAdded: [], modulesRemoved: [], modulesUpdated: [], modulesUnhidden: [], modulesHidden: [],
+        assignmentsAdded: [], assignmentsRemoved: [], deadlinesChanged: [], gradesUpdated: [],
+        submissionStatusChanged: [], timelineAdded: [], timelineChanged: [], timelineRemoved: [],
+      },
+    };
     assert.deepEqual(JSON.parse(run(['diff', '--json'])), expected);
     assert.equal(await fs.readFile(path.join(snapshots, 'previous.json'), 'utf8'), JSON.stringify(savedPrevious));
     assert.equal(await fs.readFile(path.join(snapshots, 'latest.json'), 'utf8'), JSON.stringify(savedLatest));
