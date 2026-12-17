@@ -230,7 +230,7 @@ Once installed, agents will automatically discover `vsuee` commands when asked q
 | `vsuee file <mod_id\|url>` | Download an individual file, slide, or module directly |
 | `vsuee file <mod_id> --dest <path>` | Download module to a specific filename or folder |
 | `vsuee images <target>` | Extract embedded diagrams, infographics, and charts from page/forum/course |
-| `vsuee images <course_id> --deep` | Deep scan: iterate through all child lesson pages and download all diagrams |
+| `vsuee images <course_id> --deep` | Scan child lessons for images. Pasted URLs scan only the linked page; use the course ID or `course <id>` for child lessons. |
 
 ### 5. Change Detection & Monitoring
 
