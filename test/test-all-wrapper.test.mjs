@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 function fixture(t) {
-  const root = mkdtempSync(path.join(tmpdir(), 'vsuee test & '));
+  const root = mkdtempSync(path.join(tmpdir(), 'vsuee [checkout] & '));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const scripts = path.join(root, 'scripts');
   const testDir = path.join(root, 'test');
@@ -36,7 +36,7 @@ function fixture(t) {
   };
 }
 
-test('test:all discovers only top-level test files and passes spaced paths intact', (t) => {
+test('test:all discovers only top-level test files and passes test files from a bracketed root', (t) => {
   const files = fixture(t);
   files.write('z space.test.mjs',
     "import test from 'node:test'; test('offline z fixture', () => {});");

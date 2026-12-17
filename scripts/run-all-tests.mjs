@@ -9,7 +9,8 @@ const files = readdirSync(testDir, { withFileTypes: true })
   .filter((entry) => entry.isFile() && !entry.name.startsWith('.') && entry.name.endsWith('.test.mjs'))
   .map((entry) => entry.name)
   .sort()
-  .map((name) => path.join(testDir, name));
+  // Node can interpret bracketed absolute paths as glob patterns.
+  .map((name) => `test/${name}`);
 
 if (files.length === 0) {
   console.error('No test/*.test.mjs files found.');
