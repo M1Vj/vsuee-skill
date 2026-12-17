@@ -2189,6 +2189,7 @@ ${progArgsXml}
 
         if (!isJson) console.log(`Extracting content images from ${target}${deep ? ' (deep scan enabled)' : ''}${section ? ` (section: ${section})` : ''} [parallel streams: ${concurrency}]...`);
         let progress = null;
+        let discoveryFailures = 0;
         const result = await client.downloadImagesFromTarget(target, dest, {
           deep,
           includeTheme,
@@ -2210,7 +2211,7 @@ ${progArgsXml}
           quiz: getArg('--quiz'),
           forum: getArg('--forum'),
           discuss: getArg('--discuss'),
-        });
+        }, { onDiscoveryFailureCount: (count) => { discoveryFailures = count; } });
         if (progress) progress.finish();
 
         if (isJson) {
@@ -2219,11 +2220,12 @@ ${progArgsXml}
           const available = result.downloadCount + result.skippedCount;
           const status = result.errors.length
             ? (available ? 'Image extraction incomplete' : 'Image extraction failed')
-            : available ? 'Image extraction completed' : 'No matching images';
+            : discoveryFailures ? 'Image scan incomplete' : available ? 'Image extraction completed' : 'No matching images';
           console.log(`\n${status} for "${result.title}"`);
           console.log(`Target URL:    ${result.target}`);
           if (available) console.log(`Saved to:      ${result.destination}`);
           console.log(`Found:         ${result.totalFound} image(s)`);
+          if (discoveryFailures) console.log(`Scan steps not completed: ${discoveryFailures}`);
           console.log(`Downloaded:    ${result.downloadCount} new, ${result.skippedCount} existing`);
           if (result.errors.length > 0) {
             console.log(`Failed items:  ${result.errors.length}`);
