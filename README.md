@@ -232,6 +232,8 @@ Once installed, agents will automatically discover `vsuee` commands when asked q
 | `vsuee images <target>` | Extract embedded diagrams, infographics, and charts from page/forum/course |
 | `vsuee images <course_id> --deep` | Scan child lessons for images. Pasted URLs scan only the linked page; use the course ID or `course <id>` for child lessons. |
 
+An incomplete scan can still save images from readable lessons. For a completeness check, use the human-readable output and look for `Scan steps not completed`. `--json` reports transfer results; an empty result or zero exit code does not prove every lesson was read.
+
 ### 5. Change Detection & Monitoring
 
 | Command | Description |
