@@ -2170,6 +2170,7 @@ test('course reports preserve failed attachment names without changing explicit 
     attachments: [
       { name: 'excluded.txt', url: `${mockHost}/excluded.txt` },
       { name: 'rubric.pdf', url: `${mockHost}/rubric.pdf` },
+      { name: 'unsafe\nline\u001b.pdf', url: `${mockHost}/unsafe.pdf` },
       { name: 'worked.pdf', url: `${mockHost}/worked.pdf` },
       { url: `${mockHost}/opaque.pdf` },
     ],
@@ -2179,7 +2180,7 @@ test('course reports preserve failed attachment names without changing explicit 
     const name = new URL(url).pathname;
     seen.push(name);
     if (name === '/worked.pdf') return { savedPath: dest, size: 12 };
-    if (name === '/rubric.pdf' || name === '/opaque.pdf') {
+    if (name === '/rubric.pdf' || name === '/unsafe.pdf' || name === '/opaque.pdf') {
       throw new Error('Fictional transport refusal');
     }
     throw new Error('Unexpected fixture request');
@@ -2187,18 +2188,19 @@ test('course reports preserve failed attachment names without changing explicit 
   const filter = { typeFilter: 'pdf', concurrency: 2 };
   const report = await client.downloadCourseMaterials(21, tmp, { ...filter, includeAssignments: true });
   const expectedError = 'Fictional transport refusal';
-  assert.deepEqual(seen.sort(), ['/opaque.pdf', '/rubric.pdf', '/worked.pdf']);
+  assert.deepEqual(seen.sort(), ['/opaque.pdf', '/rubric.pdf', '/unsafe.pdf', '/worked.pdf']);
   assert.equal(report.downloadCount, 1);
   assert.equal(report.skippedCount, 0);
-  assert.equal(report.items.length, 3);
+  assert.equal(report.items.length, 4);
   assert.equal(report.items.find((item) => !item.error)?.module, 'Fictional assignment (Attachment: worked.pdf)');
   assert.deepEqual(report.errors.map(({ module, error }) => [module, error]), [
     ['Fictional assignment (Attachment: rubric.pdf)', expectedError],
+    ['Fictional assignment (Attachment: unsafe line .pdf)', expectedError],
     ['Fictional assignment (Attachment)', expectedError],
   ]);
   seen.length = 0;
   const explicit = await client.downloadAssignmentAttachments(101, path.join(tmp, 'explicit'), filter);
-  assert.deepEqual(explicit.errors, [{ error: expectedError }, { error: expectedError }]);
+  assert.deepEqual(explicit.errors, [{ error: expectedError }, { error: expectedError }, { error: expectedError }]);
   assert.equal(explicit.files.find((file) => !file.error)?.name, 'worked.pdf');
-  assert.deepEqual(seen.sort(), ['/opaque.pdf', '/rubric.pdf', '/worked.pdf']);
+  assert.deepEqual(seen.sort(), ['/opaque.pdf', '/rubric.pdf', '/unsafe.pdf', '/worked.pdf']);
 });
