@@ -214,6 +214,7 @@ function printModuleDownload(result, target) {
   console.log(`\nDownload completed: ${result.name || result.title || target}`);
   console.log(`Saved to:     ${result.savedPath || result.destination}`);
   if (result.size) console.log(`Size:         ${(result.size / 1024).toFixed(1)} KB`);
+  if (result.isFolder === true && result.fileCount === 0) console.log('Downloaded:   0 files (empty folder)');
   if (result.skipped) console.log(`Status:       Skipped (identical file exists, use --force to overwrite)`);
   if (result.files && result.files.length > 0) {
     console.log(`Downloaded:   ${result.downloadCount} file(s)`);
