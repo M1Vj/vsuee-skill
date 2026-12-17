@@ -45,8 +45,8 @@
   },
   "scripts": {
     "test": "npm run test:unit",
-    "test:unit": "node --test test/moodle-client.test.mjs test/moodle-client-downloads.test.mjs test/session-auth.test.mjs test/sync-manager.test.mjs test/browser-runner.test.mjs test/release-workflow.test.mjs test/live-test-opt-in.test.mjs",
-    "test:all": "node --test test/*.test.mjs",
+    "test:unit": "node --test test/moodle-client.test.mjs test/moodle-client-downloads.test.mjs test/session-auth.test.mjs test/sync-manager.test.mjs test/browser-runner.test.mjs test/release-workflow.test.mjs test/live-test-opt-in.test.mjs test/test-all-wrapper.test.mjs",
+    "test:all": "node scripts/run-all-tests.mjs",
     "test:live": "VSUEE_LIVE_TEST=1 node --test test/integration.test.mjs",
     "test:release:package-content": "node test/release-package-content.mjs .tmp/build/release/dist/vsuee-skill.tgz",
     "test:release:local-installation": "node test/local-installation.mjs .tmp/build/release/dist/vsuee-skill.tgz",
