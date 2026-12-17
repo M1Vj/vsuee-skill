@@ -12,6 +12,7 @@ function fixture(t) {
   const testDir = path.join(root, 'test');
   mkdirSync(scripts);
   mkdirSync(testDir);
+  writeFileSync(path.join(root, 'fixture-root.txt'), 'fictional project root');
   const wrapper = path.join(scripts, 'run-all-tests.mjs');
   copyFileSync(new URL('../scripts/run-all-tests.mjs', import.meta.url), wrapper);
   const env = { ...process.env, VSUEE_SKIP_LIVE: '1' };
@@ -39,8 +40,15 @@ test('test:all discovers only top-level test files and passes spaced paths intac
   const files = fixture(t);
   files.write('z space.test.mjs',
     "import test from 'node:test'; test('offline z fixture', () => {});");
-  files.write('a space.test.mjs',
-    "import test from 'node:test'; test('offline a fixture', () => {});");
+  files.write('a space.test.mjs', [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { readFileSync } from 'node:fs';",
+    "test('offline a fixture', () => {",
+    "  assert.equal(readFileSync('fixture-root.txt', 'utf8'), 'fictional project root');",
+    "});",
+  ].join('\n'));
+  files.write('.hidden.test.mjs', "throw new Error('unexpected hidden execution');");
   files.write('helper.mjs', "throw new Error('unexpected helper execution');");
   mkdirSync(path.join(files.testDir, 'nested.test.mjs'));
   files.write('nested.test.mjs/inner.test.mjs', "throw new Error('unexpected nested execution');");
@@ -50,7 +58,7 @@ test('test:all discovers only top-level test files and passes spaced paths intac
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /offline a fixture/u);
   assert.match(result.stdout, /offline z fixture/u);
-  assert.doesNotMatch(result.stdout + result.stderr, /unexpected (helper|nested) execution/u);
+  assert.doesNotMatch(result.stdout + result.stderr, /unexpected (helper|nested|hidden) execution/u);
 });
 
 test('test:all propagates the Node test failure exit status', (t) => {

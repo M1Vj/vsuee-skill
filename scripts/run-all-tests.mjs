@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const testDir = path.join(root, 'test');
 const files = readdirSync(testDir, { withFileTypes: true })
-  .filter((entry) => entry.isFile() && entry.name.endsWith('.test.mjs'))
+  .filter((entry) => entry.isFile() && !entry.name.startsWith('.') && entry.name.endsWith('.test.mjs'))
   .map((entry) => entry.name)
   .sort()
   .map((name) => path.join(testDir, name));
