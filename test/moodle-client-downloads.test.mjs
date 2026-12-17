@@ -2151,3 +2151,54 @@ test('course download summary distinguishes failed, partial, and empty results',
   const { stdout, result } = run(0, 0, 2, ['--json']);
   assert.deepEqual(JSON.parse(stdout), result);
 });
+
+test('course reports preserve failed attachment names without changing explicit results', async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-attachment-report-'));
+  t.after(async () => fs.rm(tmp, { recursive: true, force: true }));
+  const client = new MoodleClient();
+  const mockHost = 'https://moodle.invalid';
+  client.getCourseContents = async () => ({
+    title: 'Fictional course',
+    sections: [{
+      number: 1,
+      name: 'Week 1',
+      activities: [{ id: 101, type: 'assign', name: 'Fictional assignment' }],
+    }],
+  });
+  client.getAssignmentDetails = async () => ({
+    title: 'Fictional assignment',
+    attachments: [
+      { name: 'excluded.txt', url: `${mockHost}/excluded.txt` },
+      { name: 'rubric.pdf', url: `${mockHost}/rubric.pdf` },
+      { name: 'worked.pdf', url: `${mockHost}/worked.pdf` },
+      { url: `${mockHost}/opaque.pdf` },
+    ],
+  });
+  const seen = [];
+  client.downloadResource = async (url, dest) => {
+    const name = new URL(url).pathname;
+    seen.push(name);
+    if (name === '/worked.pdf') return { savedPath: dest, size: 12 };
+    if (name === '/rubric.pdf' || name === '/opaque.pdf') {
+      throw new Error('Fictional transport refusal');
+    }
+    throw new Error('Unexpected fixture request');
+  };
+  const filter = { typeFilter: 'pdf', concurrency: 2 };
+  const report = await client.downloadCourseMaterials(21, tmp, { ...filter, includeAssignments: true });
+  const expectedError = 'Fictional transport refusal';
+  assert.deepEqual(seen.sort(), ['/opaque.pdf', '/rubric.pdf', '/worked.pdf']);
+  assert.equal(report.downloadCount, 1);
+  assert.equal(report.skippedCount, 0);
+  assert.equal(report.items.length, 3);
+  assert.equal(report.items.find((item) => !item.error)?.module, 'Fictional assignment (Attachment: worked.pdf)');
+  assert.deepEqual(report.errors.map(({ module, error }) => [module, error]), [
+    ['Fictional assignment (Attachment: rubric.pdf)', expectedError],
+    ['Fictional assignment (Attachment)', expectedError],
+  ]);
+  seen.length = 0;
+  const explicit = await client.downloadAssignmentAttachments(101, path.join(tmp, 'explicit'), filter);
+  assert.deepEqual(explicit.errors, [{ error: expectedError }, { error: expectedError }]);
+  assert.equal(explicit.files.find((file) => !file.error)?.name, 'worked.pdf');
+  assert.deepEqual(seen.sort(), ['/opaque.pdf', '/rubric.pdf', '/worked.pdf']);
+});
