@@ -988,7 +988,7 @@ test('CLI unknown commands preserve the selected error format', (t) => {
   const env = { HOME: home, USERPROFILE: home, TZ: 'UTC' };
   if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
 
-  const run = (args) => {
+  const run = (args, extraCommandLength = 0, deferError = false) => {
     const script = `
       globalThis.fetch = () => {
         process.stderr.write('Unexpected external fetch');
@@ -1001,10 +1001,18 @@ test('CLI unknown commands preserve the selected error format', (t) => {
       SyncManager.prototype.getLatestSnapshot = async () => ({});
       SyncManager.prototype.diffSnapshots = () => ({ hasChanges: false });
       process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(cli))}, ...${JSON.stringify(args)}];
+      if (${extraCommandLength}) process.argv.push('x'.repeat(${extraCommandLength}));
+      if (${deferError}) {
+        const write = process.stderr.write.bind(process.stderr);
+        process.stderr.write = (...args) => {
+          setImmediate(() => write(...args));
+          return true;
+        };
+      }
       await import(${JSON.stringify(cli.href)});
     `;
     const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
-      env, encoding: 'utf8', timeout: 10_000,
+      env, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024,
     });
     assert.ifError(result.error);
     return result;
@@ -1017,6 +1025,20 @@ test('CLI unknown commands preserve the selected error format', (t) => {
     assert.equal(result.stdout, '');
     assert.deepEqual(JSON.parse(result.stderr), { error: true, message });
   }
+
+  // Generate the long command inside the child, not in the OS argument list.
+  const longLength = 2 * 1024 * 1024;
+  const long = run(['--json'], longLength);
+  assert.equal(long.status, 1);
+  assert.equal(long.stdout, '');
+  const longError = JSON.parse(long.stderr);
+  assert.equal(longError.error, true);
+  assert.ok(longError.message === `Unknown command: ${'x'.repeat(longLength)}`);
+
+  const deferred = run(['dff', '--json'], 0, true);
+  assert.equal(deferred.status, 1);
+  assert.equal(deferred.stdout, '');
+  assert.deepEqual(JSON.parse(deferred.stderr), { error: true, message });
 
   const text = run(['dff']);
   assert.equal(text.status, 1);
