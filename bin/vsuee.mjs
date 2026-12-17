@@ -1549,8 +1549,12 @@ async function main() {
         if (isJson) {
           console.log(JSON.stringify(result, null, 2));
         } else {
-          console.log(`\nDownload completed for "${result.course}"`);
-          console.log(`Saved to:     ${result.destination}`);
+          const available = result.downloadCount + result.skippedCount;
+          const status = result.errors.length
+            ? (available ? 'Download incomplete' : 'Download failed')
+            : available ? 'Download completed' : 'No matching course materials';
+          console.log(`\n${status} for "${result.course}"`);
+          if (available) console.log(`Saved to:     ${result.destination}`);
           console.log(`Downloaded:   ${result.downloadCount} files`);
           if (result.skippedCount > 0) {
             console.log(`Skipped:      ${result.skippedCount} identical files (use --force to overwrite)`);
