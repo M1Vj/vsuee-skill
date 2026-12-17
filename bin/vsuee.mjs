@@ -92,7 +92,7 @@ Options:
   --viewport-only            Capture only visible viewport instead of full scrollable page
   --width <px>, --height <px> Custom viewport dimensions for screenshot
   --timeout <ms>             Navigation and element search timeout in ms
-  --deep                     Deep scan all child lesson pages/discussions for embedded images
+  --deep                     Scan child lessons for a course ID or course selector; pasted URLs scan one page
   --include-theme            Include theme icons/logos (excluded by default)
   --out <file>               Custom output file path (screenshot, markdown export, or ics)
   --interval <mins>          Watch interval in minutes (default: 15)
@@ -2188,7 +2188,12 @@ ${progArgsXml}
         const section = getArg('--section') || undefined;
         const concurrency = parseInt(getArg('--concurrency', '-c') || '4', 10);
 
-        if (!isJson) console.log(`Extracting content images from ${target}${deep ? ' (deep scan enabled)' : ''}${section ? ` (section: ${section})` : ''} [parallel streams: ${concurrency}]...`);
+        if (!isJson) {
+          console.log(`Extracting content images from ${target}${section ? ` (section: ${section})` : ''} [parallel streams: ${concurrency}]...`);
+          if (deep && /^(?:https?:\/\/|\/)/i.test(target.trim())) {
+            console.log('A pasted URL scans one page. Use a course ID or "course <id>" to scan child lessons.');
+          }
+        }
         let progress = null;
         let discoveryFailures = 0;
         const result = await client.downloadImagesFromTarget(target, dest, {
