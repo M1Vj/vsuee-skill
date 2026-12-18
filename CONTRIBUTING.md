@@ -32,10 +32,7 @@ npm run test:unit
 ```
 
 ### Optional Playwright Support
-For browser-based screenshots and interactive login fallback:
-```bash
-npm install playwright
-```
+For browser-based screenshots and interactive login fallback, see [Optional browser setup](README.md#optional-browser-setup).
 
 ---
 
