@@ -979,3 +979,79 @@ test('calendar and screenshot CLI commands honor -o shorthand flag', async (t) =
   assert.equal(shotRes.status, 0, shotRes.stderr);
   assert.equal(JSON.parse(shotRes.stdout).path, shotOut);
 });
+
+test('CLI unknown commands preserve the selected error format', (t) => {
+  const home = createTestDirectory(t);
+  const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+  const client = new URL('../lib/moodle-client.mjs', import.meta.url);
+  const sync = new URL('../lib/sync-manager.mjs', import.meta.url);
+  const env = { HOME: home, USERPROFILE: home, TZ: 'UTC' };
+  if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+
+  const run = (args, extraCommandLength = 0, deferError = false) => {
+    const script = `
+      globalThis.fetch = () => {
+        process.stderr.write('Unexpected external fetch');
+        throw new Error('Unexpected external fetch');
+      };
+      const { MoodleClient } = await import(${JSON.stringify(client.href)});
+      MoodleClient.prototype.init = async () => {};
+      const { SyncManager } = await import(${JSON.stringify(sync.href)});
+      SyncManager.prototype.getPreviousSnapshot = async () => ({});
+      SyncManager.prototype.getLatestSnapshot = async () => ({});
+      SyncManager.prototype.diffSnapshots = () => ({ hasChanges: false });
+      process.argv = [process.execPath, ${JSON.stringify(fileURLToPath(cli))}, ...${JSON.stringify(args)}];
+      if (${extraCommandLength}) process.argv.push('x'.repeat(${extraCommandLength}));
+      if (${deferError}) {
+        const write = process.stderr.write.bind(process.stderr);
+        process.stderr.write = (...args) => {
+          setImmediate(() => write(...args));
+          return true;
+        };
+      }
+      await import(${JSON.stringify(cli.href)});
+    `;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env, encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024,
+    });
+    assert.ifError(result.error);
+    return result;
+  };
+
+  const message = 'Unknown command: dff';
+  for (const args of [['dff', '--json'], ['--json', 'dff']]) {
+    const result = run(args);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.deepEqual(JSON.parse(result.stderr), { error: true, message });
+  }
+
+  // Generate the long command inside the child, not in the OS argument list.
+  const longLength = 2 * 1024 * 1024;
+  const long = run(['--json'], longLength);
+  assert.equal(long.status, 1);
+  assert.equal(long.stdout, '');
+  const longError = JSON.parse(long.stderr);
+  assert.equal(longError.error, true);
+  assert.ok(longError.message === `Unknown command: ${'x'.repeat(longLength)}`);
+
+  const deferred = run(['dff', '--json'], 0, true);
+  assert.equal(deferred.status, 1);
+  assert.equal(deferred.stdout, '');
+  assert.deepEqual(JSON.parse(deferred.stderr), { error: true, message });
+
+  const text = run(['dff']);
+  assert.equal(text.status, 1);
+  assert.match(text.stdout, /Usage:/);
+  assert.equal(text.stderr.trim(), message);
+
+  const help = run(['dff', '--help']);
+  assert.equal(help.status, 0);
+  assert.equal(help.stderr, '');
+  assert.equal(help.stdout, text.stdout);
+
+  const diff = run(['diff', '--json']);
+  assert.equal(diff.status, 0);
+  assert.equal(diff.stderr, '');
+  assert.deepEqual(JSON.parse(diff.stdout), { hasChanges: false });
+});
