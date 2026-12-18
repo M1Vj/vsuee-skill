@@ -2249,6 +2249,7 @@ test('image extraction reports failed, partial, empty, and cached outcomes accur
   for (const [found, saved, existing, failed, headline] of [
     [2, 0, 0, 2, 'Image extraction failed'],
     [2, 1, 0, 1, 'Image extraction incomplete'],
+    [3, 1, 1, 1, 'Image extraction incomplete'],
     [0, 0, 0, 0, 'No matching images'],
     [2, 0, 2, 0, 'Image extraction completed'],
   ]) {
@@ -2264,7 +2265,9 @@ test('image extraction reports failed, partial, empty, and cached outcomes accur
       const itemLines = listings[1].split('\n').filter((line) => line.startsWith('  • '));
       assert.equal(itemLines.length, saved + existing);
       assert.ok(itemLines.every((line) => !line.includes('refused-')), listings[1]);
-      assert.ok(itemLines[0].includes('image-0.png'));
+      assert.deepEqual(itemLines, Array.from({ length: saved + existing }, (_, index) =>
+        '  • image-' + index + '.png' + (index >= saved ? ' (cached)' : '')
+      ));
     }
     if (failed) {
       assert.match(stdout, new RegExp('Failed items:\\s+' + failed));
