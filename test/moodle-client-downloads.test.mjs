@@ -2268,7 +2268,7 @@ test('image extraction reports failed, partial, empty, and cached outcomes accur
     }
     if (failed) {
       assert.match(stdout, new RegExp('Failed items:\\s+' + failed));
-      assert.ok(stdout.includes('https://example.invalid/refused-0.png: Synthetic image read refused'));
+      assert.doesNotMatch(stdout, /refused-0\.png|Synthetic image read refused/);
     }
   }
   const { stdout, result } = run(2, 0, 0, 2, ['--json']);
@@ -2462,10 +2462,10 @@ test('images reports incomplete discovery without changing downloads or JSON', a
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const target = 'https://fixture.invalid/course/view.php?id=71';
   const saved = { url: 'https://fixture.invalid/diagram.png', path: 'fictional/diagram.png', skipped: false };
-  function run(images, count, flags = []) {
+  function run(images, count, flags = [], errors = []) {
     const result = {
       title: 'Fictional course', target, destination: 'fictional',
-      totalFound: images.length, downloadCount: images.length, skippedCount: 0, errors: [], images,
+      totalFound: images.length + errors.length, downloadCount: images.length, skippedCount: 0, errors, images,
     };
     const setup = [
       "import assert from 'node:assert/strict';",
@@ -2498,6 +2498,19 @@ test('images reports incomplete discovery without changing downloads or JSON', a
   assert.match(partial, /Scan steps not completed:\s+2/);
   assert.match(partial, /Downloaded:\s+1 new, 0 existing/);
   assert.match(partial, /diagram\.png/);
+  const transferError = {
+    url: 'https://fixture.invalid/FAILED_IMAGE_LOCATION',
+    error: 'FIXTURE_TRANSFER_DETAIL',
+  };
+  const mixed = run([saved], 2, [], [transferError]).stdout;
+  assert.match(mixed, /Image extraction incomplete for "Fictional course"/);
+  assert.match(mixed, /Scan steps not completed:\s+2/);
+  assert.match(mixed, /Failed items:\s+1/);
+  assert.match(mixed, /Downloaded:\s+1 new, 0 existing/);
+  assert.doesNotMatch(mixed, /FAILED_IMAGE_LOCATION|FIXTURE_TRANSFER_DETAIL/);
+  const mixedJson = run([saved], 2, ['--json'], [transferError]);
+  assert.deepEqual(JSON.parse(mixedJson.stdout), mixedJson.result);
+
   const empty = run([], 0).stdout;
   assert.match(empty, /No matching images for "Fictional course"/);
   assert.doesNotMatch(empty, /Scan steps not completed/);
