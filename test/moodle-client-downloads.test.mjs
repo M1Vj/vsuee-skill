@@ -3091,6 +3091,8 @@ for (const [label, raw] of [
   ['weekday-prefixed', 'Monday, 30 February, 12:00 PM'],
   ['weekday without comma', 'Sunday 29 February 2026, 11:59 PM'],
   ['month-first', 'February 30, 12:00 PM'],
+  ['yearless September abbreviation', 'Sept 31, 11:59 PM'],
+  ['explicit September abbreviation', 'Friday, 31 Sept 2026, 11:59 PM'],
 ]) {
   test('yearless Moodle date must be a real day: ' + label, async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-yearless-'));
@@ -3122,3 +3124,22 @@ test('yearless Moodle date retains the valid same-ID deadline', async (t) => {
   assert.equal(starts.length, 1);
   assert.match(starts[0], /^DTSTART:\d{4}0907T120000Z$/);
 });
+
+for (const [label, value, suffix] of [
+  ['fixture abbreviation', 'Sept 10', '0910T000000Z'],
+  ['month-first and no year', 'September 7, 12:00 GMT', '0907T120000Z'],
+]) {
+  test('month-first Moodle date keeps the inferred current year: ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-current-year-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'out.ics');
+    const body = diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', value === 'Sept 10' ? value + ' GMT' : value);
+    const client = calendarDiagnosticClient({ assignments: { 2: body } });
+    const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+    assert.equal(result.eventCount, 1);
+    const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
+    assert.deepEqual(lines.filter((line) => line.startsWith('DTSTART:')), [
+      'DTSTART:' + String(new Date().getFullYear()) + suffix,
+    ]);
+  });
+}
