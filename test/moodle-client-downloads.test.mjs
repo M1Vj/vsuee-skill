@@ -3085,3 +3085,40 @@ test('explicit month retains valid source day when an offset crosses UTC midnigh
   assert.equal(result.eventCount, 1);
   assert.deepEqual(lines.filter((line) => line.startsWith('DTSTART:')), ['DTSTART:20260301T010000Z']);
 });
+
+for (const [label, raw] of [
+  ['day-first', '30 February, 12:00 PM'],
+  ['weekday-prefixed', 'Monday, 30 February, 12:00 PM'],
+  ['weekday without comma', 'Sunday 29 February 2026, 11:59 PM'],
+  ['month-first', 'February 30, 12:00 PM'],
+]) {
+  test('yearless Moodle date must be a real day: ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-yearless-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const prior = Buffer.from('fictional saved calendar');
+    const dest = path.join(dir, 'prior.ics');
+    await fs.writeFile(dest, prior);
+    const body = diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', raw);
+    const client = calendarDiagnosticClient({ assignments: { 2: body } });
+    await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 }),
+      /Assignments with unreadable due dates were skipped/);
+    assert.deepEqual(await fs.readFile(dest), prior);
+  });
+}
+
+test('yearless Moodle date retains the valid same-ID deadline', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-yearless-positive-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, 'out.ics');
+  const body = diagnosticGoodAssignment
+    .replace('2026-12-12T04:00:00Z', '30 February, 12:00 PM')
+    .replace('</table>', diagnosticGoodAssignment.replace('<table>', '')
+      .replace('2026-12-12T04:00:00Z', '7 September, 12:00 PM GMT'));
+  const client = calendarDiagnosticClient({ assignments: { 2: body } });
+  const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+  const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
+  assert.equal(result.eventCount, 1);
+  const starts = lines.filter((line) => line.startsWith('DTSTART:'));
+  assert.equal(starts.length, 1);
+  assert.match(starts[0], /^DTSTART:\d{4}0907T120000Z$/);
+});
