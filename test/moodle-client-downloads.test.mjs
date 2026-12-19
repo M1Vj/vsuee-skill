@@ -2890,13 +2890,17 @@ const diagnosticGoodAssignment = '<table><tr><td>Topic</td><td><a href="/mod/ass
 function calendarDiagnosticClient({
   nativeBody, failedTimeline, failedCatalog, courses = [],
   assignments = {}, nativeRequests = [], dashboardBody = '<html>Courses</html>',
-  timelineBody = '<html>Upcoming</html>', timelineRows = [],
+  timelineBody = '<html>Upcoming</html>', timelineRows = [], ajaxTimelineMode, ajaxCourseMode,
 } = {}) {
   const client = new MoodleClient({ baseUrl: 'https://fixture.invalid' });
   if (nativeBody !== undefined) client.sesskey = 'fictional-session';
   client.callAjax = async (method) => {
-    if (method === 'core_calendar_get_action_events_by_timesort' && !failedTimeline) return { events: timelineRows };
-    if (method === 'core_course_get_enrolled_courses_by_timeline_classification' && !failedCatalog) return { courses };
+    if (method === 'core_calendar_get_action_events_by_timesort' && !failedTimeline && ajaxTimelineMode !== 'throw') {
+      return ajaxTimelineMode === 'malformed' ? { other: true } : { events: timelineRows };
+    }
+    if (method === 'core_course_get_enrolled_courses_by_timeline_classification' && !failedCatalog && ajaxCourseMode !== 'throw') {
+      return ajaxCourseMode === 'malformed' ? { other: true } : { courses };
+    }
     throw new Error('FICTIONAL_PRIVATE_DETAIL');
   };
   client.fetchWithAuth = async (input, init) => {
@@ -2976,6 +2980,10 @@ for (const [label, input, expected] of [
     assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
   ['malformed catalog row', { courses: [null, { id: 2, fullname: 'Second' }],
     assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
+  ['malformed unused metadata', { courses: [{ id: 1, startdate: 'bad' }, { id: 2, fullname: 'Second' }],
+    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
+  ['dashboard fallback when all AJAX rows unusable', { courses: [null], dashboardBody: '<html><a href="/course/view.php?id=2">Biology</a></html>',
+    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Biology] Surviving task Due'],
   ['assignment without topic column', { courses: [{ id: 1, fullname: 'First' }, { id: 2, fullname: 'Second' }],
     assignments: { 1: 'reject', 2: assignmentNoTopic } }, 'SUMMARY:[Second] Surviving task Due'],
   ['malformed timeline row', { timelineRows: [null, { id: 44, name: 'Good timeline event', timestart: 1797048000 }] }, 'SUMMARY:Good timeline event'],
@@ -3005,7 +3013,10 @@ for (const [label, body, expected] of [
   ['blank assignment page', '', /^Some calendar data could not be read\./],
   ['plaintext assignment page', 'gateway unavailable', /^Some calendar data could not be read\./],
   ['single-quoted assignment login', "<input name='logintoken'>", /^Some calendar data could not be read\./],
+  ['assignment fatal error', '<div data-rel="fatalerror">FICTIONAL_PRIVATE_DETAIL</div>', /^Some calendar data could not be read\./],
+  ['assignment invalid-session marker', '<div data-errorcode="invalidsesskey">FICTIONAL_PRIVATE_DETAIL</div>', /^Some calendar data could not be read\./],
   ['valid empty assignment page', '<html><table></table></html>', /^No exportable events were found\./],
+  ['impossible ISO day would roll over', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '2026-02-30T04:00:00Z'), /Assignments with unreadable due dates were skipped/],
   ['assignment end beyond four-digit year', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '9999-12-31T23:55:00Z'), /Assignments with unreadable due dates were skipped/],
 ]) {
   test('explicit month reports invalid calendar input safely: ' + label, async (t) => {
@@ -3018,5 +3029,27 @@ for (const [label, body, expected] of [
       return true;
     });
     await assert.rejects(fs.stat(path.dirname(dest)), { code: 'ENOENT' });
+  });
+}
+
+for (const [label, input] of [
+  ['timeline AJAX throws', { ajaxTimelineMode: 'throw' }],
+  ['timeline AJAX shape unreadable', { ajaxTimelineMode: 'malformed' }],
+  ['course AJAX throws', { ajaxCourseMode: 'throw' }],
+  ['course AJAX shape unreadable', { ajaxCourseMode: 'malformed' }],
+]) {
+  test('empty HTML fallback cannot erase an observed source failure: ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-ajax-fault-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'existing.ics');
+    const original = Buffer.from('fictional saved calendar');
+    await fs.writeFile(dest, original);
+    const client = calendarDiagnosticClient(input);
+    await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow' }), (error) => {
+      assert.match(error.message, /^Some calendar data could not be read\./);
+      assert.doesNotMatch(error.message, /FICTIONAL_PRIVATE_DETAIL/);
+      return true;
+    });
+    assert.deepEqual(await fs.readFile(dest), original);
   });
 }
