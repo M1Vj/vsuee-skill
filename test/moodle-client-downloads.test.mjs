@@ -3093,6 +3093,7 @@ for (const [label, raw] of [
   ['month-first', 'February 30, 12:00 PM'],
   ['yearless September abbreviation', 'Sept 31, 11:59 PM'],
   ['explicit September abbreviation', 'Friday, 31 Sept 2026, 11:59 PM'],
+  ['alternate Tuesday spelling', 'Tues, 31 September 2026, 11:59 PM GMT'],
 ]) {
   test('yearless Moodle date must be a real day: ' + label, async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-yearless-'));
@@ -3141,5 +3142,22 @@ for (const [label, value, suffix] of [
     assert.deepEqual(lines.filter((line) => line.startsWith('DTSTART:')), [
       'DTSTART:' + String(new Date().getFullYear()) + suffix,
     ]);
+  });
+}
+
+for (const [value, expected] of [
+  ['10 September, 2024, 11:59 PM GMT', 'DTSTART:20240910T235900Z'],
+  ['29 February, 2024, 12:00 PM GMT', 'DTSTART:20240229T120000Z'],
+]) {
+  test('Moodle month-comma-year preserves the explicit year: ' + value, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-explicit-year-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'out.ics');
+    const body = diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', value);
+    const client = calendarDiagnosticClient({ assignments: { 2: body } });
+    const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+    assert.equal(result.eventCount, 1);
+    const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
+    assert.deepEqual(lines.filter((line) => line.startsWith('DTSTART:')), [expected]);
   });
 }
