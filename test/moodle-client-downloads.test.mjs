@@ -3152,6 +3152,9 @@ for (const [value, expected] of [
   ['Tues, 10 September,2024, 11:59 PM GMT', 'DTSTART:20240910T235900Z'],
   ['Thurs, 29 February,2024, 12:00 PM GMT', 'DTSTART:20240229T120000Z'],
   ['Tues, September 10,2024, 11:59 PM GMT', 'DTSTART:20240910T235900Z'],
+  ['10 September, 2024 , 11:59 PM GMT', 'DTSTART:20240910T235900Z'],
+  ['29 February, 2024&nbsp;, 12:00 PM GMT', 'DTSTART:20240229T120000Z'],
+  ['Tues , September 10, 2024 , 11:59 PM GMT', 'DTSTART:20240910T235900Z'],
 ]) {
   test('Moodle month-comma-year preserves the explicit year: ' + value, async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-explicit-year-'));
