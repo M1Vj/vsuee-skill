@@ -1755,6 +1755,23 @@ test('default calendar with no exportable events preserves the previous file', a
   await assert.rejects(fs.stat(freshDir), { code: 'ENOENT' });
 });
 
+test('calendar export keeps fresh and replaced files owner-only on POSIX', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-mode-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const output = path.join(dir, 'calendar.ics');
+  const client = new MoodleClient();
+  client.getAssignments = async () => [];
+
+  for (const name of ['Initial fixture', 'Updated fixture']) {
+    client.getTimeline = async () => [{ id: 42, name, timestart: '2030-06-17T04:00:00Z' }];
+    await client.exportCalendarIcs(output);
+    assert.equal((await fs.stat(output)).mode & 0o777, 0o600, name);
+    assert.deepEqual((await fs.readFile(output, 'utf8')).split('\r\n').filter(line => line.startsWith('SUMMARY:')), [`SUMMARY:${name}`], name);
+  }
+});
+
 for (const [fault, code] of [['short write', 'ENOSPC'], ['rename refusal', 'EACCES']]) {
   test(`calendar export preserves existing bytes on ${fault}`, async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-write-failure-'));
