@@ -292,11 +292,19 @@ failed file. To keep the retry separate from existing downloads, add
 If the change report includes the file link you need, you can use it instead.
 
 ### 2. Exporting Deadlines to Apple or Google Calendar
-The macOS example opens the calendar only after a successful export. If the export fails, don’t import an older file left at the same path. On other systems, run just the `vsuee calendar --export …` command and import the resulting `.ics` file manually after it succeeds.
+The macOS example exports into a new private folder inside Downloads, leaving earlier exports untouched. It opens the new file only if the export succeeds and contains at least one calendar event. An empty export might mean there are no deadlines or that the older exporter couldn’t read Moodle; check the portal before assuming there are no deadlines. On other systems, export to a new file and confirm it contains the expected events before importing it.
 
 ```bash
-vsuee calendar --export ~/Downloads/vsuee_calendar.ics &&
-  open ~/Downloads/vsuee_calendar.ics
+(
+  export_dir=$(mktemp -d "$HOME/Downloads/vsuee-calendar.XXXXXX") || exit
+  calendar="$export_dir/vsuee_calendar.ics"
+  vsuee calendar --export "$calendar" || exit
+  if ! grep -qi '^BEGIN:VEVENT[[:space:]]*$' "$calendar"; then
+    printf '%s\n' 'No calendar events were exported. Nothing was opened.' >&2
+    exit 1
+  fi
+  open "$calendar"
+)
 ```
 
 ### 3. Downloading Course Materials for Offline Study
