@@ -302,8 +302,9 @@ open ~/Downloads/vsuee_calendar.ics
 
 Keep exported `.ics` files private and import them into a private calendar.
 Some event descriptions can include assignment links, submission status, or
-grades. `--no-assignments` skips generated assignment entries but does not
-remove details from Moodle’s existing events.
+grades. `--no-assignments` skips entries from the separate assignment list.
+Moodle timeline entries can still include assignment links, and existing Moodle
+event descriptions are preserved.
 
 A [Google Calendar import is a snapshot](https://support.google.com/calendar/answer/37118),
 not a live sync. Generated event end times are placeholders; use the official
