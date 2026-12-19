@@ -300,6 +300,15 @@ vsuee calendar --export ~/Downloads/vsuee_calendar.ics
 open ~/Downloads/vsuee_calendar.ics
 ```
 
+Keep exported `.ics` files private and import them into a private calendar.
+Some event descriptions can include assignment links, submission status, or
+grades. `--no-assignments` skips generated assignment entries but does not
+remove details from Moodle’s existing events.
+
+A [Google Calendar import is a snapshot](https://support.google.com/calendar/answer/37118),
+not a live sync. Generated event end times are placeholders; use the official
+timetable to check class or exam clashes.
+
 ### 3. Downloading Course Materials for Offline Study
 ```bash
 # Download all lecture slides (PPTX and PDF) for course 1610 with 4 parallel streams
