@@ -3017,6 +3017,11 @@ for (const [label, body, expected] of [
   ['assignment invalid-session marker', '<div data-errorcode="invalidsesskey">FICTIONAL_PRIVATE_DETAIL</div>', /^Some calendar data could not be read\./],
   ['valid empty assignment page', '<html><table></table></html>', /^No exportable events were found\./],
   ['impossible ISO day would roll over', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '2026-02-30T04:00:00Z'), /Assignments with unreadable due dates were skipped/],
+  ['impossible lowercase ISO day', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '2026-02-30t04:00:00z'), /Assignments with unreadable due dates were skipped/],
+  ['impossible Moodle textual day', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', 'Sunday, 29 February 2026, 11:59 PM'), /Assignments with unreadable due dates were skipped/],
+  ['unrecognized numeric due date', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '0'), /Assignments with unreadable due dates were skipped/],
+  ['unquoted Moodle fatal error', '<div data-rel=fatalerror>FICTIONAL_PRIVATE_DETAIL</div>', /^Some calendar data could not be read\./],
+  ['unquoted Moodle session error', '<div data-errorcode=invalidsesskey>FICTIONAL_PRIVATE_DETAIL</div>', /^Some calendar data could not be read\./],
   ['assignment end beyond four-digit year', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '9999-12-31T23:55:00Z'), /Assignments with unreadable due dates were skipped/],
 ]) {
   test('explicit month reports invalid calendar input safely: ' + label, async (t) => {
@@ -3053,3 +3058,30 @@ for (const [label, input] of [
     assert.deepEqual(await fs.readFile(dest), original);
   });
 }
+
+test('invalid textual assignment date leaves the valid same-ID leap-day event available', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-civil-day-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, 'out.ics');
+  const body = diagnosticGoodAssignment
+    .replace('2026-12-12T04:00:00Z', 'Friday, 30 February 2026, 5:00 PM')
+    .replace('</table>', diagnosticGoodAssignment.replace('<table>', '')
+      .replace('2026-12-12T04:00:00Z', '29 February 2024, 10:00 AM GMT'));
+  const client = calendarDiagnosticClient({ assignments: { 2: body } });
+  const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+  const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
+  assert.equal(result.eventCount, 1);
+  assert.deepEqual(lines.filter((line) => line.startsWith('DTSTART:')), ['DTSTART:20240229T100000Z']);
+});
+
+test('explicit month retains valid source day when an offset crosses UTC midnight', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-date-offset-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, 'out.ics');
+  const body = diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '2026-02-28T23:00:00-02:00');
+  const client = calendarDiagnosticClient({ assignments: { 2: body } });
+  const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+  const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
+  assert.equal(result.eventCount, 1);
+  assert.deepEqual(lines.filter((line) => line.startsWith('DTSTART:')), ['DTSTART:20260301T010000Z']);
+});
