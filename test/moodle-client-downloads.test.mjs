@@ -2889,12 +2889,13 @@ const diagnosticGoodAssignment = '<table><tr><td>Topic</td><td><a href="/mod/ass
 
 function calendarDiagnosticClient({
   nativeBody, failedTimeline, failedCatalog, courses = [],
-  assignments = {}, nativeRequests = [],
+  assignments = {}, nativeRequests = [], dashboardBody = '<html>Courses</html>',
+  timelineBody = '<html>Upcoming</html>', timelineRows = [],
 } = {}) {
   const client = new MoodleClient({ baseUrl: 'https://fixture.invalid' });
   if (nativeBody !== undefined) client.sesskey = 'fictional-session';
   client.callAjax = async (method) => {
-    if (method === 'core_calendar_get_action_events_by_timesort' && !failedTimeline) return { events: [] };
+    if (method === 'core_calendar_get_action_events_by_timesort' && !failedTimeline) return { events: timelineRows };
     if (method === 'core_course_get_enrolled_courses_by_timeline_classification' && !failedCatalog) return { courses };
     throw new Error('FICTIONAL_PRIVATE_DETAIL');
   };
@@ -2905,8 +2906,8 @@ function calendarDiagnosticClient({
       nativeRequests.push(new URLSearchParams(init.body).get('period[timeperiod]'));
       return response(true, nativeBody);
     }
-    if (u.pathname === '/calendar/view.php') return response(!failedTimeline, '<html>Upcoming</html>');
-    if (u.pathname === '/my/') return response(!failedCatalog, '<html>Courses</html>');
+    if (u.pathname === '/calendar/view.php') return response(!failedTimeline, timelineBody);
+    if (u.pathname === '/my/') return response(!failedCatalog, dashboardBody);
     if (u.pathname === '/mod/assign/index.php') {
       const spec = assignments[u.searchParams.get('id')];
       if (spec === 'reject') throw new Error('FICTIONAL_PRIVATE_DETAIL');
@@ -2964,5 +2965,58 @@ for (const [label, options, expected] of [
     assert.equal(lines.filter((line) => line === 'BEGIN:VEVENT').length, 1);
     assert.deepEqual(lines.filter((line) => line.startsWith('SUMMARY:')), [expected]);
     assert.deepEqual(nativeRequests, options.nativeBody === undefined ? [] : ['monthnow']);
+  });
+}
+
+const assignmentNoTopic = diagnosticGoodAssignment.replace('<td>Topic</td>', '');
+for (const [label, input, expected] of [
+  ['dashboard fallback', { dashboardBody: '<html><a href="/course/view.php?id=2">Dashboard Course</a></html>',
+    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Dashboard Course] Surviving task Due'],
+  ['missing catalog identity', { courses: [{ fullname: 'Missing identity' }, { id: 2, fullname: 'Second' }],
+    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
+  ['malformed catalog row', { courses: [null, { id: 2, fullname: 'Second' }],
+    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
+  ['assignment without topic column', { courses: [{ id: 1, fullname: 'First' }, { id: 2, fullname: 'Second' }],
+    assignments: { 1: 'reject', 2: assignmentNoTopic } }, 'SUMMARY:[Second] Surviving task Due'],
+  ['malformed timeline row', { timelineRows: [null, { id: 44, name: 'Good timeline event', timestart: 1797048000 }] }, 'SUMMARY:Good timeline event'],
+]) {
+  test('explicit month preserves a good calendar source: ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-good-source-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'out.ics');
+    const client = calendarDiagnosticClient(input);
+    const ajax = client.callAjax;
+    let catalogCalls = 0;
+    client.callAjax = async (method, ...args) => {
+      if (method === 'core_course_get_enrolled_courses_by_timeline_classification' && ++catalogCalls > 1) {
+        throw new Error('Repeated catalog fixture read');
+      }
+      return ajax(method, ...args);
+    };
+    const result = await client.exportCalendarIcs(dest, { period: 'monthnow' });
+    assert.equal(result.eventCount, 1);
+    const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
+    assert.deepEqual(lines.filter((line) => line.startsWith('SUMMARY:')), [expected]);
+    assert.equal(catalogCalls, 1);
+  });
+}
+
+for (const [label, body, expected] of [
+  ['blank assignment page', '', /^Some calendar data could not be read\./],
+  ['plaintext assignment page', 'gateway unavailable', /^Some calendar data could not be read\./],
+  ['single-quoted assignment login', "<input name='logintoken'>", /^Some calendar data could not be read\./],
+  ['valid empty assignment page', '<html><table></table></html>', /^No exportable events were found\./],
+  ['assignment end beyond four-digit year', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '9999-12-31T23:55:00Z'), /Assignments with unreadable due dates were skipped/],
+]) {
+  test('explicit month reports invalid calendar input safely: ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-invalid-source-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'never-created', 'out.ics');
+    const client = calendarDiagnosticClient({ assignments: { 2: body } });
+    await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 }), (error) => {
+      assert.match(error.message, expected);
+      return true;
+    });
+    await assert.rejects(fs.stat(path.dirname(dest)), { code: 'ENOENT' });
   });
 }
