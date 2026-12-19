@@ -1660,6 +1660,82 @@ test('calendar CLI reports unresolved native time without mixing JSON and warnin
   assert.equal(JSON.parse(malformed.stdout).nativeCalendarMalformed, true);
 });
 
+for (const [kind, json, existing] of [
+  ['unresolved', false, false],
+  ['unresolved', false, true],
+  ['unresolved', true, false],
+  ['unresolved', true, true],
+  ['empty', false, false],
+  ['empty', false, true],
+  ['empty', true, false],
+  ['empty', true, true],
+  ['mixed', false, false],
+  ['mixed', true, true],
+]) {
+  test(`calendar CLI distinguishes empty from unresolved output: ${kind}, ${json ? 'JSON' : 'text'}, ${existing ? 'existing' : 'fresh'}`, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-diagnostic-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const fixture = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Offline fixture//EN',
+      ...(kind === 'empty' ? [] : [
+        'BEGIN:VEVENT', 'UID:hidden-fixture@example.invalid', 'DTSTAMP:20200101T000000Z',
+        'DTSTART;TZID=Fixture/Missing:20300617T090000',
+        'SUMMARY:DO_NOT_PRINT_RAW_EVENT', 'END:VEVENT',
+      ]),
+      'END:VCALENDAR', '',
+    ].join('\r\n');
+    const destination = path.join(dir, 'calendar.ics');
+    const previous = Buffer.from('prior exact unchanged bytes');
+    if (existing) await fs.writeFile(destination, previous);
+    const timeline = kind === 'mixed'
+      ? [{ id: 42, name: 'Verified fixture event', timestart: '2030-06-17T04:00:00Z' }]
+      : [];
+    const setup = `
+      import { MoodleClient } from './lib/moodle-client.mjs';
+      globalThis.fetch = () => { throw new Error('Unexpected external fetch'); };
+      const exportCalendarIcs = MoodleClient.prototype.exportCalendarIcs;
+      MoodleClient.prototype.exportCalendarIcs = (dest, options) => exportCalendarIcs.call({
+        sesskey: 'offline-fixture', baseUrl: 'https://example.invalid',
+        fetchWithAuth: async () => ({ ok: true, text: async () => ${JSON.stringify(fixture)} }),
+        getTimeline: async () => ${JSON.stringify(timeline)}, getAssignments: async () => [],
+      }, dest, options);
+      process.argv = [process.execPath, 'bin/vsuee.mjs', 'calendar',
+        '--period', 'recentupcoming', '--no-assignments', '--export', ...process.argv.slice(1)];
+      await import('./bin/vsuee.mjs');
+    `;
+    const result = runVsueeCliFixture(dir, setup, [destination, ...(json ? ['--json'] : [])]);
+    assert.doesNotMatch(result.stdout + result.stderr, /DO_NOT_PRINT_RAW_EVENT|hidden-fixture/);
+
+    if (kind === 'mixed') {
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(await fs.readFile(destination, 'utf8'), /SUMMARY:Verified fixture event/);
+      if (json) {
+        assert.equal(result.stderr, '');
+        const payload = JSON.parse(result.stdout);
+        assert.equal(payload.eventCount, 1);
+        assert.equal(payload.skippedUnresolvedCalendarTimes, 1);
+      } else {
+        assert.match(result.stderr, /Skipped 1 calendar event/);
+      }
+      return;
+    }
+
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    if (existing) assert.deepEqual(await fs.readFile(destination), previous);
+    else await assert.rejects(fs.stat(destination), { code: 'ENOENT' });
+    const generic = 'No exportable events were found. The export was not written.';
+    const expected = kind === 'unresolved'
+      ? generic + ' Calendar events with unresolved times were skipped.'
+      : generic;
+    if (json) {
+      assert.equal(result.stdout, '');
+      assert.deepEqual(JSON.parse(result.stderr), { error: true, message: expected });
+    } else {
+      assert.equal(result.stderr.trim(), '[VSUEE Error] ' + expected);
+    }
+  });
+}
+
 test('default calendar with no exportable events preserves the previous file', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-empty-default-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
