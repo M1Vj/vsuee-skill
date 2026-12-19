@@ -2880,3 +2880,89 @@ test('explicit calendar still exports one good fallback event after a failed rea
   assert.deepEqual((await fs.readFile(dest, 'utf8')).split(/\r?\n/).filter((line) => line.startsWith('SUMMARY:')),
     ['SUMMARY:Fictional retained event']);
 });
+
+const diagnosticEmptyCalendar = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n';
+const diagnosticGoodCalendar = diagnosticEmptyCalendar.replace('END:VCALENDAR',
+  ['BEGIN:VEVENT', 'UID:fictional@example.invalid', 'DTSTAMP:20261210T000000Z',
+    'DTSTART:20261212T040000Z', 'SUMMARY:Native sample', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n'));
+const diagnosticGoodAssignment = '<table><tr><td>Topic</td><td><a href="/mod/assign/view.php?id=21">Surviving task</a></td><td>2026-12-12T04:00:00Z</td></tr></table>';
+
+function calendarDiagnosticClient({
+  nativeBody, failedTimeline, failedCatalog, courses = [],
+  assignments = {}, nativeRequests = [],
+} = {}) {
+  const client = new MoodleClient({ baseUrl: 'https://fixture.invalid' });
+  if (nativeBody !== undefined) client.sesskey = 'fictional-session';
+  client.callAjax = async (method) => {
+    if (method === 'core_calendar_get_action_events_by_timesort' && !failedTimeline) return { events: [] };
+    if (method === 'core_course_get_enrolled_courses_by_timeline_classification' && !failedCatalog) return { courses };
+    throw new Error('FICTIONAL_PRIVATE_DETAIL');
+  };
+  client.fetchWithAuth = async (input, init) => {
+    const u = new URL(input);
+    const response = (ok, body = '') => ({ ok, text: async () => body });
+    if (u.pathname === '/calendar/export.php') {
+      nativeRequests.push(new URLSearchParams(init.body).get('period[timeperiod]'));
+      return response(true, nativeBody);
+    }
+    if (u.pathname === '/calendar/view.php') return response(!failedTimeline, '<html>Upcoming</html>');
+    if (u.pathname === '/my/') return response(!failedCatalog, '<html>Courses</html>');
+    if (u.pathname === '/mod/assign/index.php') {
+      const spec = assignments[u.searchParams.get('id')];
+      if (spec === 'reject') throw new Error('FICTIONAL_PRIVATE_DETAIL');
+      return response(spec !== '503', spec ?? '');
+    }
+    throw new Error('Unexpected fixture path');
+  };
+  return client;
+}
+
+for (const [label, options, exportOptions, expected] of [
+  ['login HTML', { nativeBody: '<html><input name="logintoken"></html>' }, {}, /^Some calendar data could not be read\./],
+  ['blank HTTP success', { nativeBody: '' }, {}, /^Some calendar data could not be read\./],
+  ['plaintext HTTP success', { nativeBody: 'not a calendar' }, {}, /^Some calendar data could not be read\./],
+  ['balanced empty calendar', { nativeBody: diagnosticEmptyCalendar }, {}, /^No exportable events were found\./],
+  ['timeline fallback failure', { failedTimeline: true }, {}, /^Some calendar data could not be read\./],
+  ['course catalog fallback failure', { failedCatalog: true }, {}, /^Some calendar data could not be read\./],
+  ['one-course HTTP failure', { assignments: { 1: '503' } }, { courseId: 1 }, /^Some calendar data could not be read\./],
+  ['enrolled-course read rejected', { courses: [{ id: 1 }], assignments: { 1: 'reject' } }, {}, /^Some calendar data could not be read\./],
+  ['expired assignment session', { assignments: { 1: '<input name="logintoken">' } }, { courseId: 1 }, /^Some calendar data could not be read\./],
+]) {
+  test('explicit month uses real reader boundaries: ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-reader-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'existing.ics');
+    const prior = Buffer.from('fictional saved calendar');
+    await fs.writeFile(dest, prior);
+    const nativeRequests = [];
+    const client = calendarDiagnosticClient({ ...options, nativeRequests });
+    await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow', ...exportOptions }), (error) => {
+      assert.match(error.message, expected);
+      assert.match(error.message, /The export was not written\./);
+      assert.doesNotMatch(error.message, /FICTIONAL_PRIVATE_DETAIL/);
+      return true;
+    });
+    assert.deepEqual(await fs.readFile(dest), prior);
+    assert.deepEqual(nativeRequests, options.nativeBody === undefined ? [] : ['monthnow']);
+  });
+}
+
+for (const [label, options, expected] of [
+  ['good sibling assignment', { courses: [{ id: 1, fullname: 'First' }, { id: 2, fullname: 'Second' }],
+    assignments: { 1: 'reject', 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
+  ['good native event despite fallback failure', { nativeBody: diagnosticGoodCalendar, failedTimeline: true }, 'SUMMARY:Native sample'],
+]) {
+  test('explicit month uses real reader boundaries: ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-reader-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'output.ics');
+    const nativeRequests = [];
+    const client = calendarDiagnosticClient({ ...options, nativeRequests });
+    const receipt = await client.exportCalendarIcs(dest, { period: 'monthnow' });
+    const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
+    assert.equal(receipt.eventCount, 1);
+    assert.equal(lines.filter((line) => line === 'BEGIN:VEVENT').length, 1);
+    assert.deepEqual(lines.filter((line) => line.startsWith('SUMMARY:')), [expected]);
+    assert.deepEqual(nativeRequests, options.nativeBody === undefined ? [] : ['monthnow']);
+  });
+}
