@@ -6,9 +6,15 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      windows_calendar:
+        description: Run only the Windows calendar file-preservation tests
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ inputs.windows_calendar == true && 'windows-calendar-' || '' }}${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -16,6 +22,7 @@ permissions:
 
 jobs:
   test:
+    if: inputs.windows_calendar != true
     name: Test Node ${{ matrix.node-version }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -42,3 +49,43 @@ jobs:
 
       - name: Verify CLI binary execution
         run: ./bin/vsuee.mjs --help
+
+  windows-calendar:
+    name: Verify calendar file preservation on Windows
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_calendar == true
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js 22
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22.x'
+      - name: Run the three calendar file-preservation cases
+        shell: pwsh
+        env:
+          VSUEE_SKIP_LIVE: '1'
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'vsuee-calendar-windows.tap'
+          $pattern = '^(default calendar with no exportable events preserves the previous file|calendar export preserves existing bytes on (short write|rename refusal))$'
+          node --test --test-reporter=tap --test-name-pattern $pattern test/moodle-client-downloads.test.mjs | Tee-Object -FilePath $report
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $titles = @(
+            'default calendar with no exportable events preserves the previous file',
+            'calendar export preserves existing bytes on short write',
+            'calendar export preserves existing bytes on rename refusal'
+          )
+          foreach ($title in $titles) {
+            $passed = '^ok [0-9]+ - ' + [regex]::Escape($title) + '$'
+            if (@(Select-String -Path $report -Pattern $passed -CaseSensitive).Count -ne 1) {
+              throw "Missing exactly one non-skipped pass: $title"
+            }
+          }
+          foreach ($line in @('# pass 3', '# fail 0', '# skipped 0')) {
+            if (@(Select-String -Path $report -Pattern ('^' + [regex]::Escape($line) + '$')).Count -ne 1) {
+              throw "Expected TAP summary: $line"
+            }
+          }
