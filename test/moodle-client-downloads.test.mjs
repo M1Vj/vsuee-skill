@@ -2836,3 +2836,47 @@ test('explicit populated calendar period still writes a calendar component', asy
   assert.equal(receipt.eventCount, 1);
   assert.match(await fs.readFile(dest, 'utf8'), /BEGIN:VEVENT/);
 });
+
+const emptyCalendarPrivateMarker = 'FICTIONAL_PRIVATE_DETAIL';
+const emptyCalendarFailure = () => { throw new Error(emptyCalendarPrivateMarker); };
+for (const [scenario, overrides, expected] of [
+  ['native HTTP error', { sesskey: 'fictional', fetchWithAuth: async () => ({ ok: false }) }, /^Some calendar data could not be read\./],
+  ['native exception', { sesskey: 'fictional', fetchWithAuth: emptyCalendarFailure }, /^Some calendar data could not be read\./],
+  ['timeline exception', { getTimeline: async () => emptyCalendarFailure() }, /^Some calendar data could not be read\./],
+  ['assignment exception', { getAssignments: async () => emptyCalendarFailure() }, /^Some calendar data could not be read\./],
+  ['malformed native data', { sesskey: 'fictional', fetchWithAuth: async () => ({ ok: true, text: async () => 'BEGIN:VCALENDAR\r\n' }) }, /^Some calendar data could not be read\./],
+  ['unreadable assignment date', { getAssignments: async () => [{ duedate: 'unreadable' }] }, /Assignments with unreadable due dates were skipped\./],
+  ['unresolved timeline date', { getTimeline: async () => [{ id: 1, timestart: 'unreadable' }] }, /Calendar events with unresolved times were skipped\./],
+]) {
+  test('explicit calendar gives a safe no-write reason for ' + scenario, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-diagnostic-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'prior.ics');
+    const prior = Buffer.from('fictional existing calendar');
+    await fs.writeFile(dest, prior);
+    const client = { getTimeline: async () => [], getAssignments: async () => [], ...overrides };
+    await assert.rejects(MoodleClient.prototype.exportCalendarIcs.call(client, dest, { period: 'monthnow' }), (error) => {
+      assert.match(error.message, expected);
+      assert.match(error.message, /The export was not written\./);
+      assert.doesNotMatch(error.message, new RegExp(emptyCalendarPrivateMarker));
+      return true;
+    });
+    assert.deepEqual(await fs.readFile(dest), prior);
+  });
+}
+
+test('explicit calendar still exports one good fallback event after a failed read', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-fallback-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, 'good.ics');
+  const client = {
+    sesskey: 'fictional',
+    fetchWithAuth: async () => emptyCalendarFailure(),
+    getTimeline: async () => [{ id: 81, name: 'Fictional retained event', timestart: '2026-12-12T04:00:00Z' }],
+    getAssignments: async () => [],
+  };
+  const receipt = await MoodleClient.prototype.exportCalendarIcs.call(client, dest, { period: 'monthnow' });
+  assert.equal(receipt.eventCount, 1);
+  assert.deepEqual((await fs.readFile(dest, 'utf8')).split(/\r?\n/).filter((line) => line.startsWith('SUMMARY:')),
+    ['SUMMARY:Fictional retained event']);
+});
