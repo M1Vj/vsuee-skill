@@ -2804,3 +2804,35 @@ test('images explains deep scan scope for pasted URLs without changing the targe
   assert.ok(!run([root], root, []).includes(hint));
   assert.deepEqual(JSON.parse(run([root], root, ['--deep', '--json'])), result);
 });
+
+for (const initial of ['fresh', 'existing']) {
+  test(`explicit empty calendar period preserves the ${initial} destination`, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-explicit-empty-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const client = new MoodleClient({ baseUrl: 'https://fixture.invalid' });
+    client.getTimeline = async () => [];
+    client.getAssignments = async () => [];
+    const parent = initial === 'fresh' ? path.join(dir, 'new-folder') : dir;
+    const dest = path.join(parent, 'calendar.ics');
+    const prior = Buffer.from('fictional previous calendar bytes');
+    if (initial === 'existing') await fs.writeFile(dest, prior);
+
+    await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow' }),
+      /No exportable events were found.*not written/);
+    if (initial === 'existing') assert.deepEqual(await fs.readFile(dest), prior);
+    else await assert.rejects(fs.stat(parent), { code: 'ENOENT' });
+  });
+}
+
+test('explicit populated calendar period still writes a calendar component', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-explicit-populated-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const client = new MoodleClient({ baseUrl: 'https://fixture.invalid' });
+  client.getTimeline = async () => [{ id: 41, name: 'Fictional deadline', timestart: '2026-12-12T04:00:00Z' }];
+  client.getAssignments = async () => [];
+  const dest = path.join(dir, 'calendar.ics');
+
+  const receipt = await client.exportCalendarIcs(dest, { period: 'monthnow' });
+  assert.equal(receipt.eventCount, 1);
+  assert.match(await fs.readFile(dest, 'utf8'), /BEGIN:VEVENT/);
+});
