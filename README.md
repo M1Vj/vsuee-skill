@@ -292,12 +292,11 @@ failed file. To keep the retry separate from existing downloads, add
 If the change report includes the file link you need, you can use it instead.
 
 ### 2. Exporting Deadlines to Apple or Google Calendar
-```bash
-# Export all upcoming course deadlines and quiz windows to .ics
-vsuee calendar --export ~/Downloads/vsuee_calendar.ics
+The macOS example opens the calendar only after a successful export. If the export fails, don’t import an older file left at the same path. On other systems, run just the `vsuee calendar --export …` command and import the resulting `.ics` file manually after it succeeds.
 
-# Open directly on macOS to import into Apple Calendar
-open ~/Downloads/vsuee_calendar.ics
+```bash
+vsuee calendar --export ~/Downloads/vsuee_calendar.ics &&
+  open ~/Downloads/vsuee_calendar.ics
 ```
 
 ### 3. Downloading Course Materials for Offline Study
