@@ -300,7 +300,7 @@ vsuee calendar --export ~/Downloads/vsuee_calendar.ics
 open ~/Downloads/vsuee_calendar.ics
 ```
 
-Keep exported `.ics` files private and import them into a private calendar.
+Save exported `.ics` files in a private folder and import them into a private calendar.
 Some event descriptions can include assignment links, submission status, or
 grades. `--no-assignments` skips entries from the separate assignment list.
 Moodle timeline entries can still include assignment links, and existing Moodle
