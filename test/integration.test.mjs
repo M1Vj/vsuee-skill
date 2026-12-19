@@ -6,18 +6,21 @@ import fs from 'node:fs/promises';
 import { MoodleClient } from '../lib/moodle-client.mjs';
 import { BrowserRunner } from '../lib/browser-runner.mjs';
 
+// Gate setup as well as the test bodies. A saved session can make
+// checkStatus contact the portal before the first test starts.
+const runLive = process.env.VSUEE_LIVE_TEST === '1' && !process.env.VSUEE_SKIP_LIVE;
 let hasLiveAuth = false;
-try {
-  const checkClient = new MoodleClient();
-  await checkClient.init();
-  const st = await checkClient.checkStatus({ allowAutoRelogin: false });
-  hasLiveAuth = Boolean(st.authenticated);
-} catch {
-  hasLiveAuth = false;
+if (runLive) {
+  try {
+    const checkClient = new MoodleClient();
+    await checkClient.init();
+    const st = await checkClient.checkStatus({ allowAutoRelogin: false });
+    hasLiveAuth = Boolean(st.authenticated);
+  } catch {
+    hasLiveAuth = false;
+  }
 }
-
-// Live portal integration tests only run when explicitly requested via VSUEE_LIVE_TEST=1
-const skipLive = !hasLiveAuth || !process.env.VSUEE_LIVE_TEST || Boolean(process.env.VSUEE_SKIP_LIVE);
+const skipLive = !runLive || !hasLiveAuth;
 
 let discoveredCourses = [];
 

@@ -107,7 +107,7 @@ Course snapshots and diff baselines live at:
 | `vsuee screenshot <target> --out <file>` | Specify output image filename and destination path |
 | `vsuee screenshot <target> --timeout <ms>` | Custom navigation or selector visibility timeout in milliseconds |
 | `vsuee images <target>` | Extract and download embedded diagrams, figures, and charts from page/forum/course |
-| `vsuee images <course_id> --deep` | Deep scan: iterate through all child lesson pages and download all diagrams |
+| `vsuee images <course_id> --deep` | Scan child lessons for images. A pasted URL scans just that page. |
 | `vsuee browser [url]` | Launch authenticated Chromium browser session with saved session cookie |
 
 ### 6. Authentication & Session Management
@@ -133,12 +133,17 @@ Course snapshots and diff baselines live at:
 
 ### 1. Catching Last-Minute Instructor Uploads ("Did the professor post anything?")
 VSU instructors frequently update Moodle right before class or during exam week:
-1. Run `vsuee sync` or `vsuee diff --live`.
+1. If no snapshot exists, run `vsuee sync` once to establish a baseline.
+   To preview later changes without replacing that snapshot, run `vsuee diff --live`.
 2. Inspect the categorized output:
    - **Deadlines Changed**: Highlights any due date extensions or moved deadlines.
    - **New Lessons Added**: Shows newly uploaded lecture notes, problem sets, or slides.
    - **Unhidden Content**: Flags sections or modules that the instructor previously concealed and just revealed.
-3. If new files were added and you want them locally, run `vsuee sync --download-new`.
+3. If new files were added and the user wants them locally, run
+   `vsuee sync --download-new`. To skip the preview, use this command directly
+   after the baseline exists. Do not run plain `vsuee sync` first: it advances the
+   snapshot and those files may no longer count as new. If already synced, use
+   `vsuee download <course-id>` or use the file link if it appears in the change report.
 
 ### 2. Checking Deadlines, Calendar Schedule & Exporting to iCalendar (.ics)
 When the user asks "what's due soon?", "do I have any homework?", "check my upcoming deadlines", or wants to export their schedule to Apple/Google Calendar:
@@ -283,12 +288,12 @@ Instructors often embed architecture diagrams, algorithm flowcharts, and lecture
    # Or directly from a specific discussion thread
    vsuee images discuss <discussion_id>
    ```
-5. **Deep Course Scan (All Child Lessons in Course)**:
+5. **Deep Course Scan**:
    ```bash
-   # Crawls the entire course syllabus, reads every Page module, and downloads all diagrams in parallel
+   # Use a course ID (or course <id>) to scan child Page modules.
    vsuee images <course_id> --deep --dest ~/Downloads/VSUEE --concurrency 4
    ```
-   *(Theme chrome, default icons, and spacers are automatically filtered out, saving only real educational content).*
+   `Scan steps not completed` means at least one discovery step failed, such as loading the course’s lesson list or reading a selected page. Images found on readable pages can still be saved. Do not infer a complete search from `--json`, even when it reports no matches or download errors. Theme icons and spacers are filtered by default.
 
 ### 8. Continuous Watcher Loop
 To monitor courses in the foreground terminal (e.g. during study sessions or while waiting for an exam link):
@@ -299,8 +304,12 @@ vsuee watch --interval 10 --download-new --notify
 - Sends desktop notifications (macOS / Linux).
 - Automatically saves newly uploaded files to `~/Downloads/VSUEE`.
 
-### 9. Persistent Background Monitoring Daemon (macOS launchd)
-For headless 24/7 background monitoring across reboots without keeping an interactive terminal open:
+### 9. Background Monitoring on macOS
+The Mac’s LaunchAgent runs without an open terminal while the Mac is awake and
+you’re signed in to your Mac account. Keep your VSUEE session and network working.
+This is not a cloud watcher and does not check while the Mac is off or signed out.
+See [Apple’s LaunchAgent guide](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html).
+
 ```bash
 # Install and register LaunchAgent (runs sync every 15 mins and sends desktop notifications)
 vsuee daemon install --interval 15 --download-new
@@ -316,6 +325,10 @@ vsuee daemon stop
 vsuee daemon start
 vsuee daemon uninstall
 ```
+
+On Windows or Linux, use `vsuee watch --interval 15` in an open terminal.
+Press `Ctrl+C` to stop, or use `vsuee watch --once` for a single check.
+Add `--download-new` only if you want the watcher to download detected files.
 
 ### 10. Seamless Background Auto-Relogin & Sliding Window Keep-Alive
 Moodle sessions expire after idle timeouts or overnight. The toolkit encrypts saved passwords with AES-256-GCM using a separate local keyfile and automatically recovers expired sessions.

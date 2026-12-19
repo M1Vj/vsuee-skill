@@ -230,7 +230,9 @@ Once installed, agents will automatically discover `vsuee` commands when asked q
 | `vsuee file <mod_id\|url>` | Download an individual file, slide, or module directly |
 | `vsuee file <mod_id> --dest <path>` | Download module to a specific filename or folder |
 | `vsuee images <target>` | Extract embedded diagrams, infographics, and charts from page/forum/course |
-| `vsuee images <course_id> --deep` | Deep scan: iterate through all child lesson pages and download all diagrams |
+| `vsuee images <course_id> --deep` | Scan child lessons for images. Pasted URLs scan only the linked page; use the course ID or `course <id>` for child lessons. |
+
+An incomplete scan can still save images from readable lessons. For a completeness check, use the human-readable output and look for `Scan steps not completed`. `--json` reports transfer results; an empty result or zero exit code does not prove every lesson was read.
 
 ### 5. Change Detection & Monitoring
 
@@ -274,14 +276,20 @@ Sync and watch serialize updates to one local snapshot directory. If an update i
 ## Common Workflows & Runbooks
 
 ### 1. Catching Last-Minute Instructor Uploads
-Instructors frequently upload lecture notes or problem sets right before class:
-```bash
-# 1. Check for differences
-vsuee sync
+Run `vsuee sync` once to establish a baseline if you have no snapshot yet.
+Later, use `vsuee sync --download-new` to check and download newly detected files
+in one run.
 
-# 2. If new files were found, download them automatically
-vsuee sync --download-new
-```
+If you want to preview changes before deciding, use `vsuee diff --live`. It
+contacts the portal without replacing the saved snapshot. A plain `vsuee sync`
+advances the snapshot, so a second sync may no longer see the same files as new.
+If you already synced or saw a warning that automatic downloads failed, use
+`vsuee courses --search "CSci 144"` with your own course code. Copy the number
+labeled `ID` for the matching course, then use it in
+`vsuee download <course-id>`. This retries the course materials, not just the
+failed file. To keep the retry separate from existing downloads, add
+`--dest ~/Downloads/VSUEE-retry` and choose a folder you haven't used before.
+If the change report includes the file link you need, you can use it instead.
 
 ### 2. Exporting Deadlines to Apple or Google Calendar
 ```bash
@@ -299,15 +307,23 @@ vsuee download 1610 --type pdf --dest ~/Documents/CSci144 -c 4
 vsuee download 1610 --type pptx --dest ~/Documents/CSci144 -c 4
 ```
 
-### 4. Background Monitoring Daemon
-Keep your local course mirror updated 24/7 without terminal windows:
+### 4. Background Monitoring on macOS
+The Mac’s LaunchAgent runs without an open terminal while the Mac is awake and
+you’re signed in to your Mac account. Keep your VSUEE session and network working.
+This is not a cloud watcher and does not check while the Mac is off or signed out.
+See [Apple’s LaunchAgent guide](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html).
+
 ```bash
 # Check every 15 minutes, download new files, and trigger macOS desktop notifications
 vsuee daemon install --interval 15 --download-new
 
-# Check status anytime
+# Check whether the agent is loaded
 vsuee daemon status
 ```
+
+On Windows or Linux, use `vsuee watch --interval 15` in an open terminal.
+Press `Ctrl+C` to stop, or use `vsuee watch --once` for a single check.
+Add `--download-new` only if you want the watcher to download detected files.
 
 ---
 
@@ -330,18 +346,24 @@ vsuee daemon status
 
 ## Development & Testing
 
-The test suite contains 72 tests covering authentication, session auto-relogin, course parsing, module reading, parallel downloads, calendar .ics generation, assignment submissions, snapshot diffing, and browser screenshots.
+Start with the offline unit suite. It uses mock data and does not need portal
+credentials. The `npm test` and `npm run test:unit` commands run the same suite.
 
 ```bash
-# Run unit tests (offline, no network or credentials needed)
-npm run test:unit
-
-# Run full test suite (includes live integration tests when authenticated)
+# Offline unit tests
 npm test
 
-# Run live integration tests against portal
+# All test files; live integration stays off unless explicitly enabled
+npm run test:all
+
+# Opt in to live portal checks with an active saved session
 npm run test:live
 ```
+
+Use the live command only when you intend to contact the university portal.
+Without `VSUEE_LIVE_TEST=1`, the integration file does not load a session or
+check the portal. Setting `VSUEE_SKIP_LIVE=1` keeps it offline even if
+`VSUEE_LIVE_TEST=1` is set.
 
 ---
 
