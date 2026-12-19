@@ -3094,6 +3094,7 @@ for (const [label, raw] of [
   ['yearless September abbreviation', 'Sept 31, 11:59 PM'],
   ['explicit September abbreviation', 'Friday, 31 Sept 2026, 11:59 PM'],
   ['alternate Tuesday spelling', 'Tues, 31 September 2026, 11:59 PM GMT'],
+  ['dotted alternate Tuesday spelling', 'Tues., 31 September 2026, 11:59 PM GMT'],
 ]) {
   test('yearless Moodle date must be a real day: ' + label, async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-yearless-'));
@@ -3148,6 +3149,9 @@ for (const [label, value, suffix] of [
 for (const [value, expected] of [
   ['10 September, 2024, 11:59 PM GMT', 'DTSTART:20240910T235900Z'],
   ['29 February, 2024, 12:00 PM GMT', 'DTSTART:20240229T120000Z'],
+  ['Tues, 10 September,2024, 11:59 PM GMT', 'DTSTART:20240910T235900Z'],
+  ['Thurs, 29 February,2024, 12:00 PM GMT', 'DTSTART:20240229T120000Z'],
+  ['Tues, September 10,2024, 11:59 PM GMT', 'DTSTART:20240910T235900Z'],
 ]) {
   test('Moodle month-comma-year preserves the explicit year: ' + value, async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-explicit-year-'));
