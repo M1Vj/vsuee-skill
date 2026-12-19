@@ -14,7 +14,7 @@ on:
         default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.windows_calendar == true && '-windows-calendar' || '' }}
+  group: ${{ github.workflow }}-${{ inputs.windows_calendar == true && 'windows-calendar-' || '' }}${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
