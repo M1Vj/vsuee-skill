@@ -48,7 +48,7 @@ Engineered for students, researchers, and autonomous coding agents (Gemini CLI, 
 
 ### Prerequisites
 - Node.js >= 18.0.0
-- (Optional) `playwright` for browser mode / screenshot capture
+- Optional browser mode and screenshots need the `playwright` package and its matching Chromium binary. HTTP-only commands need neither.
 
 ### Universal Installation (macOS, Linux, Windows)
 
@@ -80,11 +80,16 @@ ln -sf "$(pwd)/bin/vsuee.mjs" ~/.local/bin/vsuee
 npm install -g .
 ```
 
-To enable browser-based screenshots and interactive login fallback:
+### Optional browser setup
+
+Use a Node.js version supported by the installed Playwright release. For Global Link or Direct Symlink, run these from the VSUEE checkout. For Global npm Package Install, run them from the directory where you’ll use `vsuee`:
 
 ```bash
-npm install playwright
+npm install --no-save playwright
+npx playwright install chromium
 ```
+
+`--no-save` leaves your dependency manifest and lockfile unchanged, but installs into `node_modules`. The second command downloads Chromium without signing in to the portal. If multiple Playwright copies are installed, VSUEE checks its own module paths and known global locations before the current directory. Use the CLI from the first loadable copy that provides Chromium, not a later copy. For example, if the selected package is `/opt/homebrew/lib/node_modules/playwright`, use `node /opt/homebrew/lib/node_modules/playwright/cli.js install chromium`. VSUEE does not try another copy if browser launch fails. Install and launch as the same OS user and, if you set `PLAYWRIGHT_BROWSERS_PATH`, use the same value for both.
 
 ---
 
@@ -230,7 +235,9 @@ Once installed, agents will automatically discover `vsuee` commands when asked q
 | `vsuee file <mod_id\|url>` | Download an individual file, slide, or module directly |
 | `vsuee file <mod_id> --dest <path>` | Download module to a specific filename or folder |
 | `vsuee images <target>` | Extract embedded diagrams, infographics, and charts from page/forum/course |
-| `vsuee images <course_id> --deep` | Deep scan: iterate through all child lesson pages and download all diagrams |
+| `vsuee images <course_id> --deep` | Scan child lessons for images. Pasted URLs scan only the linked page; use the course ID or `course <id>` for child lessons. |
+
+An incomplete scan can still save images from readable lessons. For a completeness check, use the human-readable output and look for `Scan steps not completed`. `--json` reports transfer results; an empty result or zero exit code does not prove every lesson was read.
 
 ### 5. Change Detection & Monitoring
 
@@ -297,6 +304,16 @@ vsuee calendar --export ~/Downloads/vsuee_calendar.ics
 # Open directly on macOS to import into Apple Calendar
 open ~/Downloads/vsuee_calendar.ics
 ```
+
+Save exported `.ics` files in a private folder and import them into a private calendar.
+Some event descriptions can include assignment links, submission status, or
+grades. `--no-assignments` skips entries from the separate assignment list.
+Moodle timeline entries can still include assignment links, and existing Moodle
+event descriptions are preserved.
+
+A [Google Calendar import is a snapshot](https://support.google.com/calendar/answer/37118),
+not a live sync. Generated event end times are placeholders; use the official
+timetable to check class or exam clashes.
 
 ### 3. Downloading Course Materials for Offline Study
 ```bash

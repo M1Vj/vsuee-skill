@@ -933,6 +933,86 @@ test('a malformed historical snapshot cannot masquerade as missing when reading 
   });
 });
 
+test('saved course inventories must be arrays of objects when provided', async () => {
+  await withCollectionManager(async sm => {
+    const snapshot = collectionBaseline();
+    const missing = { ...snapshot };
+    delete missing.courses;
+    const empty = { ...snapshot, courses: [] };
+    for (const [file, name, read] of [
+      [sm.latestFile, 'latest.json', () => sm.getLatestSnapshot()],
+      [sm.previousFile, 'previous.json', () => sm.getPreviousSnapshot()],
+    ]) {
+      for (const courses of [null, {}, [null], [[]], [42]]) {
+        const raw = JSON.stringify({ ...snapshot, courses, marker: 'private-fixture-marker' });
+        await fs.writeFile(file, raw);
+        const expected = 'Invalid snapshot "' + name + '". Preserve a backup before rebuilding the snapshot.';
+        await assert.rejects(read(), { message: expected });
+        if (file === sm.latestFile) await assert.rejects(sm.saveSnapshot(snapshot), { message: expected });
+        assert.equal(await fs.readFile(file, 'utf8'), raw);
+      }
+      for (const allowed of [snapshot, empty, missing]) {
+        await fs.writeFile(file, JSON.stringify(allowed));
+        assert.deepEqual(await read(), allowed);
+      }
+    }
+
+    const removal = sm.diffSnapshots(snapshot, empty);
+    assert.deepEqual(removal.changes.coursesRemoved.map(course => course.id), snapshot.courses.map(course => course.id));
+    assert.equal(sm.diffSnapshots(missing, empty).hasChanges, false);
+    assert.deepEqual((await fs.readdir(sm.snapshotsDir)).sort(), ['latest.json', 'previous.json']);
+  });
+});
+
+test('offline CLI diff reports malformed saved inventory as a JSON error without rewriting snapshots', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-offline-inventory-'));
+  try {
+    const dir = path.join(home, '.config', 'vsuee', 'snapshots');
+    await fs.mkdir(dir, { recursive: true });
+    const previous = path.join(dir, 'previous.json');
+    const latest = path.join(dir, 'latest.json');
+    const snapshot = collectionBaseline();
+    const valid = JSON.stringify(snapshot);
+    const invalid = JSON.stringify({ ...snapshot, courses: null, marker: 'private-fixture-marker' });
+    await fs.writeFile(previous, valid);
+    await fs.writeFile(latest, invalid);
+
+    const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+    const client = new URL('../lib/moodle-client.mjs', import.meta.url);
+    const env = { HOME: home, USERPROFILE: home, VSUEE_SKIP_LIVE: '1' };
+    for (const key of ['PATH', 'Path', 'SystemRoot', 'ComSpec', 'TEMP', 'TMP', 'TMPDIR']) {
+      if (process.env[key] !== undefined) env[key] = process.env[key];
+    }
+
+    const script = [
+      'const refuse = () => { process.stderr.write("Unexpected network or authentication\\n"); throw new Error("Offline fixture"); };',
+      'globalThis.fetch = refuse;',
+      'const { MoodleClient } = await import(' + JSON.stringify(client.href) + ');',
+      'MoodleClient.prototype.init = async () => {};',
+      'MoodleClient.prototype.checkStatus = MoodleClient.prototype.ensureAuthenticated = refuse;',
+      'process.argv = ' + JSON.stringify([process.execPath, fileURLToPath(cli), 'diff', '--json']) + ';',
+      'await import(' + JSON.stringify(cli.href) + ');',
+    ].join('\n');
+
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env, encoding: 'utf8', timeout: 10_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(result.stdout, '');
+    assert.deepEqual(JSON.parse(result.stderr), {
+      error: true,
+      message: 'Invalid snapshot "latest.json". Preserve a backup before rebuilding the snapshot.',
+    });
+    assert.equal(await fs.readFile(previous, 'utf8'), valid);
+    assert.equal(await fs.readFile(latest, 'utf8'), invalid);
+    assert.deepEqual((await fs.readdir(dir)).sort(), ['latest.json', 'previous.json']);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
 test('failed snapshot publication leaves the authoritative latest snapshot unchanged', async () => {
   await withCollectionManager(async sm => {
     const base = collectionBaseline();
