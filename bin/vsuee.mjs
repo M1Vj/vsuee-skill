@@ -12,8 +12,14 @@ import { promisify } from 'node:util';
 import { MoodleClient, expandHome, ProgressIndicator } from '../lib/moodle-client.mjs';
 import { BrowserRunner } from '../lib/browser-runner.mjs';
 import { SyncManager } from '../lib/sync-manager.mjs';
+import { readDaemonLogs } from '../lib/daemon-logs.mjs';
 
 const execFileAsync = promisify(execFile);
+
+function isCompletedAssignmentStatus(status) {
+  // Unfinished Moodle statuses can contain "submitted" without starting with it.
+  return /^(?:submitted|graded)\b/i.test((status ?? '').trim());
+}
 
 const USAGE = `
 VSUEE CLI — Visayas State University E-Learning Environment Toolkit
@@ -214,6 +220,7 @@ function printModuleDownload(result, target) {
   console.log(`\nDownload completed: ${result.name || result.title || target}`);
   console.log(`Saved to:     ${result.savedPath || result.destination}`);
   if (result.size) console.log(`Size:         ${(result.size / 1024).toFixed(1)} KB`);
+  if (result.isFolder === true && result.fileCount === 0) console.log('Downloaded:   0 files (empty folder)');
   if (result.skipped) console.log(`Status:       Skipped (identical file exists, use --force to overwrite)`);
   if (result.files && result.files.length > 0) {
     console.log(`Downloaded:   ${result.downloadCount} file(s)`);
@@ -931,7 +938,7 @@ async function main() {
             if (pendingAssigns.length > 0) {
               console.log(`[Course Assignment Deadlines] (${pendingAssigns.length}):`);
               for (const a of pendingAssigns) {
-                const isSub = a.submissionStatus && a.submissionStatus.toLowerCase().includes('submitted');
+                const isSub = isCompletedAssignmentStatus(a.submissionStatus);
                 const badge = isSub ? '[SUBMITTED]' : '[PENDING]';
                 console.log(`• ${badge} ${a.name} (ID: ${a.id})`);
                 if (a.coursename) console.log(`  Course:    ${a.coursename}`);
@@ -955,8 +962,7 @@ async function main() {
         let assigns = await client.getAssignments(courseId, { alignListingColumns: true });
 
         if (pendingOnly) {
-          // Moodle includes "submitted" in unfinished statuses such as "Draft (not submitted)".
-          assigns = assigns.filter(a => !/^(?:submitted|graded)\b/i.test(a.submissionStatus.trim()));
+          assigns = assigns.filter(a => !isCompletedAssignmentStatus(a.submissionStatus));
         }
 
         if (isJson) {
@@ -1676,7 +1682,7 @@ async function main() {
         if (isJson) {
           console.log(JSON.stringify(diffResult, null, 2));
         } else {
-          console.log(sm.formatDiffReport(diffResult, { context: 'diff' }));
+          console.log(sm.formatDiffReport(diffResult, { context: 'diff', savedSnapshots: !live }));
         }
         break;
       }
@@ -2054,23 +2060,9 @@ ${progArgsXml}
           }
 
           case 'logs': {
-            const linesCount = parseInt(getArg('--limit') || '30', 10);
-            let stdoutContent = '';
-            let stderrContent = '';
-
-            try {
-              const rawOut = await fs.readFile(stdoutPath, 'utf8');
-              stdoutContent = rawOut.split('\n').slice(-linesCount).join('\n');
-            } catch {
-              stdoutContent = '(No stdout logs found)';
-            }
-
-            try {
-              const rawErr = await fs.readFile(stderrPath, 'utf8');
-              stderrContent = rawErr.split('\n').slice(-linesCount).join('\n');
-            } catch {
-              stderrContent = '(No stderr logs found)';
-            }
+            const { stdout: stdoutContent, stderr: stderrContent } = await readDaemonLogs(args, {
+              stdoutPath, stderrPath, readFile: fs.readFile,
+            });
 
             if (isJson) {
               console.log(JSON.stringify({ stdout: stdoutContent, stderr: stderrContent }, null, 2));
@@ -2317,6 +2309,13 @@ ${progArgsXml}
       }
 
       default: {
+        if (isJson) {
+          console.error(
+            JSON.stringify({ error: true, message: `Unknown command: ${command}` }, null, 2),
+          );
+          process.exitCode = 1;
+          return;
+        }
         console.error(`Unknown command: ${command}`);
         console.log(USAGE);
         process.exit(1);
