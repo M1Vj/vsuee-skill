@@ -79,6 +79,126 @@ test('MoodleClient extractImagesFromHtml extracts lazy-loaded, srcset, and conte
   assert.ok(contentImages.some(i => i.url.includes('full_graph.svg')));
 });
 
+const emptyFolderBase = 'https://example.invalid/moodle';
+const emptyFolderUrl = emptyFolderBase + '/mod/folder/view.php?id=7';
+const emptyFolderTree = (children = '') => '<div class="box generalbox pt-0 pb-3 foldertree"><div id="folder_tree0" class="filemanager"><ul><li><div class="fp-filename-icon"><span class="fp-icon"><img class="icon" src="/pix/f/folder.svg" alt=""></span><span class="fp-filename">.</span></div>' + children + '</li></ul></div></div>';
+const makeEmptyFolderFixture = async (t, html, effective = emptyFolderUrl) => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(),'vsuee-empty-check-'));
+  t.after(() => fs.rm(temp,{recursive:true,force:true}));
+  const client = new MoodleClient();
+  client.baseUrl = emptyFolderBase;
+  const seen=[];
+  client.fetchWithAuth = async u => {
+    seen.push(u);
+    assert.equal(u,emptyFolderUrl);
+    const r=new Response(html, {headers:{'content-type':'text/html'}});
+    Object.defineProperty(r,'url',{value:effective});
+    return r;
+  };
+  return { client, dest:path.join(temp,'folder'),seen };
+};
+for (const preexisting of [false,true]) test('accepts a real empty tree; existing directory='+preexisting, async t => {
+  const {client,dest,seen}=await makeEmptyFolderFixture(t,emptyFolderTree());
+  if(preexisting){await fs.mkdir(dest); await fs.writeFile(path.join(dest,'keep.txt'),'keep');}
+  const r=await client.downloadModule(emptyFolderUrl,dest,{force:true});
+  assert.deepEqual({isFolder:r.isFolder, skipped:r.skipped, fileCount:r.fileCount, size:r.size},{isFolder:true,skipped:false,fileCount:0,size:0});
+  assert.deepEqual(seen, [emptyFolderUrl]); assert.deepEqual(await fs.readdir(dest),preexisting?['keep.txt']:[]);
+});
+for(const [label,html,effective] of [
+  ['commented empty marker', '<!--' + emptyFolderTree() + '-->', emptyFolderUrl],
+  ['inert template marker', '<template>' + emptyFolderTree() + '</template>', emptyFolderUrl],
+  ['nested inert template marker', '<template><template></template>' + emptyFolderTree() + '</template>', emptyFolderUrl],
+  ['inert textarea tree', '<textarea>' + emptyFolderTree() + '</textarea>', emptyFolderUrl],
+  ['empty tree in quoted attribute', '<div data-fixture="' + emptyFolderTree().replaceAll('"', "'") + '"></div>', emptyFolderUrl],
+  ['foldertree class only in data attribute', emptyFolderTree().replace('class="box generalbox pt-0 pb-3 foldertree"', `data-note=' class="foldertree"'`), emptyFolderUrl],
+  ['folder tree manager id only in data attribute', emptyFolderTree().replace('id="folder_tree0"', `data-note=' id="folder_tree0"'`), emptyFolderUrl],
+  ['absent final folder URL', emptyFolderTree(), ''],
+  ['redirect to different folder', emptyFolderTree(), emptyFolderUrl.replace('id=7', 'id=8')],
+  ['ordinary HTML','<html><p>Folder information</p></html>',emptyFolderUrl],
+  ['unsupported nested item',emptyFolderTree('<ul><li><a href="/unhandled">Unrecognized item</a></li></ul>'),emptyFolderUrl],
+  ['empty descendant directory',emptyFolderTree('<ul><li><div class="fp-filename-icon"><span class="fp-icon"></span><span class="fp-filename">Child</span></div></li></ul>'),emptyFolderUrl],
+  ['two roots',emptyFolderTree()+emptyFolderTree(),emptyFolderUrl],
+  ['inline redirect to course',emptyFolderTree(),emptyFolderBase+'/course/view.php?id=14'],
+])test('rejects '+label,async t=>{
+  const {client,dest,seen}=await makeEmptyFolderFixture(t,html,effective); await assert.rejects(client.downloadModule(emptyFolderUrl,dest));
+  assert.deepEqual(seen, [emptyFolderUrl]); await assert.rejects(fs.stat(dest),{code:'ENOENT'});
+});
+test('rejects an existing file even with force',async t=>{
+  const {client,dest}=await makeEmptyFolderFixture(t,emptyFolderTree()); await fs.writeFile(dest,'keep');
+  await assert.rejects(client.downloadModule(emptyFolderUrl,dest,{force:true}));
+  assert.equal(await fs.readFile(dest,'utf8'),'keep');
+});
+
+
+test('empty folder CLI reports zero without an identical-file skip', async t => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-empty-cli-'));
+  t.after(() => fs.rm(temp, { recursive: true, force: true }));
+  const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url).href;
+  const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url).href;
+  for (const [command, json, numeric = false, populated = false] of [
+    [['file', emptyFolderUrl], false],
+    [['download', '--mod', emptyFolderUrl], false],
+    [['file', emptyFolderUrl], true],
+    [['download', '--mod', emptyFolderUrl], true],
+    [['download', '--mod', '7'], false, true],
+    [['download', '--mod', '7'], true, true],
+    [['download', '--mod', '7'], false, true, true],
+  ]) {
+    const mode = (json ? 'json-' : '') + (numeric ? 'numeric-' : '') + (populated ? 'populated-' : '');
+    const dest = path.join(temp, mode + command[0]);
+    const child = `
+      import assert from 'node:assert/strict';
+      import { MoodleClient } from ${JSON.stringify(clientUrl)};
+      globalThis.fetch = () => { throw new Error('Unexpected network access'); };
+      let requested = 0;
+      MoodleClient.prototype.init = async function () { this.baseUrl = ${JSON.stringify(emptyFolderBase)}; };
+      MoodleClient.prototype.fetchWithAuth = async url => {
+        requested++;
+        if (${numeric} && requested === 1) {
+          assert.equal(url, ${JSON.stringify(emptyFolderBase + '/mod/resource/view.php?id=7')});
+          return new Response('', { status: 404 });
+        }
+        assert.equal(url, ${JSON.stringify(emptyFolderUrl)});
+        const response = new Response(${JSON.stringify(emptyFolderTree())}, { headers: { 'content-type': 'text/html' } });
+        Object.defineProperty(response, 'url', { value: url });
+        return response;
+      };
+      MoodleClient.prototype.downloadAssignmentAttachments = async () => assert.fail('unexpected assignment lookup');
+      if (${populated}) {
+        MoodleClient.prototype.downloadModule = async id => {
+          assert.equal(id, '7');
+          return { id, type: 'folder', savedPath: ${JSON.stringify(dest)}, size: 1024, skipped: false, isFolder: true, fileCount: 1 };
+        };
+      }
+      process.on('beforeExit', () => assert.equal(requested, ${populated ? 0 : numeric ? 2 : 1}));
+      process.argv = [process.execPath, 'vsuee', ...${JSON.stringify([...command, '--dest', dest, ...(json ? ['--json'] : [])])}];
+      await import(${JSON.stringify(cliUrl)});
+    `;
+    const env = { ...process.env, HOME: temp, USERPROFILE: temp };
+    delete env.NODE_OPTIONS;
+    delete env.NODE_TEST_CONTEXT;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', child], { env, encoding: 'utf8', timeout: 10_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    if (json) {
+      const expected = { savedPath: dest, size: 0, skipped: false, isFolder: true, fileCount: 0 };
+      assert.deepEqual(JSON.parse(result.stdout), numeric ? { id: '7', type: 'folder', ...expected } : expected);
+    } else {
+      assert.ok(result.stdout.split('\n').some(line => line.startsWith('Saved to:') && line.trimEnd().endsWith(dest)));
+      if (populated) {
+        assert.match(result.stdout, /Size:\s+1\.0 KB/);
+        assert.doesNotMatch(result.stdout, /0 files \(empty folder\)/);
+      } else {
+        assert.equal((result.stdout.match(/Downloaded:\s+0 files \(empty folder\)/g) || []).length, 1);
+        assert.doesNotMatch(result.stdout, /identical file exists|Size:/);
+      }
+    }
+    if (populated) await assert.rejects(fs.stat(dest), { code: 'ENOENT' });
+    else assert.deepEqual(await fs.readdir(dest), []);
+  }
+});
+
 test('MoodleClient downloadResource handles base64 data URIs without ENAMETOOLONG', async () => {
   const client = new MoodleClient();
   const tmpDir = path.join(os.tmpdir(), `test_data_uri_${Date.now()}`);
