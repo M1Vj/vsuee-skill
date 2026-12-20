@@ -1810,7 +1810,7 @@ async function main() {
           md += `Portal Link: [${c.title}](${c.url})\n\n`;
 
           try {
-            const assigns = await client.getAssignments(courseId);
+            const assigns = await client.getAssignments(courseId, { strict: true, alignListingColumns: true });
             if (assigns && assigns.length > 0) {
               md += `## Assignments & Deadlines (${assigns.length})\n\n`;
               md += `| ID | Assignment | Due Date | Status | Grade | Link |\n`;
@@ -1822,7 +1822,7 @@ async function main() {
               md += '\n';
             }
           } catch {
-            // continue if assignments unavailable
+            md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
           }
 
           for (const s of c.sections) {
@@ -1846,7 +1846,17 @@ async function main() {
           md += `# Enrolled Courses Catalog (${courses.length} courses)\n\n`;
 
           try {
-            const assigns = await client.getAssignments();
+            const assigns = [];
+            let failed = false;
+            for (const course of courses) {
+              try {
+                const rows = await client.getAssignments(course.id, { strict: true, alignListingColumns: true });
+                assigns.push(...rows.map(row => ({ ...row, coursename: course.fullname })));
+              } catch {
+                failed = true;
+              }
+            }
+            if (failed) md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
             if (assigns && assigns.length > 0) {
               md += `## Upcoming Deadlines & Action Items (${assigns.length})\n\n`;
               md += `| Course | Assignment | Due Date | Status | Grade | Link |\n`;
@@ -1859,7 +1869,7 @@ async function main() {
               md += '\n';
             }
           } catch {
-            // continue if assignments unavailable
+            md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
           }
 
           for (const c of courses) {
