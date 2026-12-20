@@ -778,6 +778,57 @@ test('assignments --pending keeps drafts and unsubmitted work visible', async (t
     fixtures.map(([name, status]) => [name, status, status === 'Reopened' ? '87' : '-', 'No grade']));
 });
 
+test('calendar text distinguishes unfinished and graded assignments without changing JSON', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-status-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const fixtures = [
+    ['Draft outline', 'Draft (not submitted)', 'PENDING'],
+    ['Open report', 'Not submitted yet', 'PENDING'],
+    ['Turned in', 'Submitted for grading', 'SUBMITTED'],
+    ['Scored work', 'Graded', 'SUBMITTED'],
+    ['Revision', 'Reopened', 'PENDING'],
+  ];
+  const rows = fixtures.map(([name, status], index) =>
+    `<tr><td>Week 1</td><td><a href="/mod/assign/view.php?id=${100 + index}">${name}</a></td>` +
+    `<td>Monday, 1 June 2026, 12:00 PM</td><td>${status}</td><td>${status === 'Reopened' ? '87' : '-'}</td></tr>`
+  ).join('');
+  const setup = `
+    import assert from 'node:assert/strict';
+    import { MoodleClient } from './lib/moodle-client.mjs';
+    const forbid = () => {
+      process.stderr.write('Unexpected network or auth');
+      throw new Error('Unexpected network or auth');
+    };
+    globalThis.fetch = forbid;
+    MoodleClient.prototype.init = async () => {};
+    MoodleClient.prototype.ensureAuthenticated = forbid;
+    MoodleClient.prototype.getTimeline = async () => [];
+    MoodleClient.prototype.fetchWithAuth = async (url) => {
+      const request = new URL(url);
+      assert.equal(request.pathname, '/mod/assign/index.php');
+      assert.equal(request.searchParams.get('id'), '7');
+      return { ok: true, text: async () => ${JSON.stringify(`<table>${rows}</table>`)} };
+    };
+    process.argv = [process.execPath, 'bin/vsuee.mjs', 'calendar', '--course', '7', ...process.argv.slice(1)];
+    await import('./bin/vsuee.mjs');
+  `;
+  const run = (flags) => {
+    const result = runVsueeCliFixture(dir, setup, flags);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    return result.stdout;
+  };
+
+  const badges = run([]).split('\n').filter(line => line.startsWith('• ['));
+  assert.deepEqual(badges, fixtures.map(([name, , badge], index) =>
+    `• [${badge}] ${name} (ID: ${100 + index})`
+  ));
+  const json = JSON.parse(run(['--json']));
+  assert.deepEqual(json.timeline, []);
+  assert.deepEqual(json.assignments.map(a => [a.name, a.submissionStatus]),
+    fixtures.map(([name, status]) => [name, status]));
+});
+
 test('calendar CLI export writes one JSON document and retains human progress', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-cli-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
