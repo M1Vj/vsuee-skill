@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const cli = fileURLToPath(new URL('../bin/vsuee.mjs', import.meta.url));
 const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url).href;
@@ -28,7 +28,9 @@ const mock = [
   "  const name = id === '43' ? 'Hidden deadline' : 'Visible deadline';",
   "  const due = id === '43' ? '20 February 2027' : '7 February 2027';",
   "  return new Response('<table><tr>' + section + '<td><a href=\"/mod/assign/view.php?id=' + id + '\">' + name + '</a></td><td>' + due + '</td><td>Not submitted</td><td>No grade</td></tr></table>');",
-  '};'
+  '};',
+  'process.argv[1] = ' + JSON.stringify(cli) + ';',
+  'await import(' + JSON.stringify(pathToFileURL(cli).href) + ');'
 ].join('\n');
 
 function run(mode, args, file = false) {
@@ -37,7 +39,7 @@ function run(mode, args, file = false) {
     const preload = join(dir, 'mock.mjs');
     const out = join(dir, 'export.md');
     writeFileSync(preload, mock);
-    const res = spawnSync(process.execPath, ['--import', preload, cli, 'export', ...args, ...(file ? ['--out', out] : [])], {
+    const res = spawnSync(process.execPath, [preload, 'export', ...args, ...(file ? ['--out', out] : [])], {
       cwd: dir, env: { HOME: dir, TMPDIR: dir, CASE: mode }, encoding: 'utf8', timeout: 4000,
     });
     assert.ifError(res.error);
