@@ -292,7 +292,7 @@ failed file. To keep the retry separate from existing downloads, add
 If the change report includes the file link you need, you can use it instead.
 
 ### 2. Exporting Deadlines to Apple or Google Calendar
-The macOS example exports into a new private folder inside Downloads, leaving earlier exports untouched. It opens the new file only if the export succeeds and contains at least one calendar event. An empty export might mean there are no deadlines or that the older exporter couldn’t read Moodle; check the portal before assuming there are no deadlines. On other systems, export to a new file and confirm it contains the expected events before importing it.
+The macOS example exports into a new private folder inside Downloads, leaving earlier exports untouched. It opens the new file only if the export succeeds and the file contains a `BEGIN:VEVENT` line. That check blocks empty exports, but it does not validate the file or confirm every deadline was exported. An empty export might mean there are no deadlines or that the older exporter couldn’t read Moodle; check the portal before assuming there are no deadlines. On other systems, export to a new file and confirm it contains the expected events before importing it.
 
 ```bash
 (
