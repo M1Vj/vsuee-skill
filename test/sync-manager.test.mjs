@@ -2025,3 +2025,86 @@ test('plain CLI diff uses saved wording and keeps JSON shape without a portal re
     await fs.rm(home, { recursive: true, force: true });
   }
 });
+
+test('offline CLI course coverage limits its no-change claim to captured data', async (t) => {
+  const earlier = '2026-12-05T00:00:00.000Z';
+  const later = '2026-12-06T00:00:00.000Z';
+  const captured = { id: 42, fullname: 'Fictional Records', sections: [] };
+  const selected = { id: 99, fullname: 'Fictional Biology', sections: [] };
+  const snapshot = (timestamp, overrides = {}) => ({
+    timestamp, courses: [captured], assignments: [], timeline: [], ...overrides,
+  });
+  const unchanged = /^No changes between saved snapshots\./;
+  const missing = /^Saved snapshots did not cover course 99\./;
+  const assignment = { id: 44, courseid: '99', name: 'Assignment-only', duedate: '2026-12-10' };
+  const knownEvent = { id: 45, courseid: '99', name: 'Course event', time: 123456 };
+  const generalEvent = { id: 46, name: 'General meeting', time: 123457 };
+  const previous = snapshot(earlier);
+  const latest = snapshot(later);
+  const cases = [
+    ['absent from both', previous, latest, ['--course', '99'], missing],
+    ['covered and unchanged', previous, latest, ['--course', '42'], unchanged],
+    ['added', previous, snapshot(later, { courses: [captured, selected] }), ['--course', '99'], /Fictional Biology/],
+    ['removed', snapshot(earlier, { courses: [captured, selected] }), latest, ['--course', '99'], /Fictional Biology/],
+    ['no prior snapshot', null, latest, ['--course', '99'], /No comparison was made\./],
+    ['covered by assignment', snapshot(earlier, { assignments: [assignment] }), snapshot(later, { assignments: [assignment] }), ['--course', '99'], unchanged],
+    ['covered by course event', snapshot(earlier, { timeline: [knownEvent] }), snapshot(later, { timeline: [knownEvent] }), ['--course', '99'], unchanged],
+    ['general event remains visible', previous, snapshot(later, { timeline: [generalEvent] }), ['--course', '99'], /did not cover course 99\.[\s\S]*General meeting/],
+    ['no course filter', previous, latest, [], unchanged],
+  ];
+  for (const [name, before, after, options, expected] of cases) {
+    await t.test(name, async () => {
+      const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-offline-coverage-'));
+      try {
+        const snapshots = path.join(home, '.config', 'vsuee', 'snapshots');
+        await fs.mkdir(snapshots, { recursive: true });
+        const latestPath = path.join(snapshots, 'latest.json');
+        const previousPath = path.join(snapshots, 'previous.json');
+        await fs.writeFile(latestPath, JSON.stringify(after));
+        if (before) await fs.writeFile(previousPath, JSON.stringify(before));
+        const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+        const client = new URL('../lib/moodle-client.mjs', import.meta.url);
+        const env = { HOME: home, USERPROFILE: home };
+        for (const key of ['PATH', 'Path', 'SystemRoot', 'ComSpec', 'TEMP', 'TMP', 'TMPDIR']) {
+          if (process.env[key] !== undefined) env[key] = process.env[key];
+        }
+        const run = (args) => {
+          const code = [
+            "import assert from 'node:assert/strict';",
+            'let requests = 0;',
+            "const deny = async () => { requests++; throw Error('Fixture forbids portal access'); };",
+            'globalThis.fetch = deny;',
+            'const { MoodleClient } = await import(' + JSON.stringify(client.href) + ');',
+            'MoodleClient.prototype.init = async () => {};',
+            'MoodleClient.prototype.fetchWithAuth = deny;',
+            'MoodleClient.prototype.ensureAuthenticated = deny;',
+            "process.on('beforeExit', () => assert.equal(requests, 0));",
+            'process.argv = ' + JSON.stringify([process.execPath, fileURLToPath(cli), 'diff', ...args]) + ';',
+            'await import(' + JSON.stringify(cli.href) + ');',
+          ].join('\n');
+          const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code], {
+            cwd: home, env, encoding: 'utf8', timeout: 5000,
+          });
+          assert.ifError(result.error);
+          assert.equal(result.status, 0, result.stderr);
+          return result.stdout;
+        };
+        const report = run(options).trim();
+        const json = JSON.parse(run([...options, '--json']));
+        const reference = new SyncManager().diffSnapshots(before, after, { courseId: options[1] });
+        assert.deepEqual(json, JSON.parse(JSON.stringify(reference)));
+        assert.equal(await fs.readFile(latestPath, 'utf8'), JSON.stringify(after));
+        if (before) assert.equal(await fs.readFile(previousPath, 'utf8'), JSON.stringify(before));
+        else await assert.rejects(fs.access(previousPath), { code: 'ENOENT' });
+        assert.match(report, expected);
+        assert.match(report, /2026-12-06T00:00:00\.000Z/);
+        assert.match(report, /Moodle was not checked\./);
+        if (name !== 'absent from both' && name !== 'general event remains visible') assert.doesNotMatch(report, missing);
+        if (name === 'added') assert.equal(json.changes.coursesAdded[0]?.id, 99);
+        if (name === 'removed') assert.equal(json.changes.coursesRemoved[0]?.id, 99);
+      } finally {
+        await fs.rm(home, { recursive: true, force: true });
+      }
+    });
+  }
+});
