@@ -92,3 +92,18 @@ test('confirmed empty read does not show an incomplete notice', () => {
   assert.ok(!md.includes(warning));
   assert.doesNotMatch(md, /Visible deadline|Hidden deadline/);
 });
+
+test('hidden-course flag aliases retain both catalog deadlines', () => {
+  const all = run('healthy', ['--all']);
+  assert.equal(all.match(/Visible deadline \| 7 February 2027/g)?.length, 1);
+  assert.equal(all.match(/Hidden deadline \| 20 February 2027/g)?.length, 1);
+  assert.equal(run('healthy', ['-a']), all);
+  assert.equal(run('healthy', ['--include-hidden']), all);
+});
+
+test('include-hidden does not change an explicitly selected course export', () => {
+  const visible = run('healthy', ['--course', '42']);
+  assert.match(visible, /Visible deadline \| 7 February 2027/);
+  assert.doesNotMatch(visible, /Hidden deadline/);
+  assert.equal(run('healthy', ['--course', '42', '--include-hidden']), visible);
+});

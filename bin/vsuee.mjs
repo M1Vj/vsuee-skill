@@ -1801,7 +1801,7 @@ async function main() {
       case 'export': {
         const courseId = getArg('--course') || getPositionalArg(1);
         const outFile = getArg('--out') || getArg('--dest') || getArg('--file') || getArg('-o');
-        const all = args.includes('--all') || args.includes('-a');
+        const all = args.includes('--all') || args.includes('-a') || args.includes('--include-hidden');
 
         let md = '';
         if (courseId) {
