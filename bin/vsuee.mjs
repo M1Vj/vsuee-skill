@@ -371,7 +371,7 @@ async function main() {
       const selectors = [];
       let sawCommand = false;
       const outputFlags = new Set(['--out', '--dest', '--file', '-o']);
-      const toggles = new Set(['--all', '-a', '--json']);
+      const toggles = new Set(['--all', '-a', '--include-hidden', '--json']);
       for (let i = 0; i < args.length; i++) {
         const arg = args[i];
         if (toggles.has(arg)) continue;
@@ -1856,7 +1856,7 @@ async function main() {
       case 'export': {
         const courseId = exportCourseId;
         const outFile = getArg('--out') || getArg('--dest') || getArg('--file') || getArg('-o');
-        const all = args.includes('--all') || args.includes('-a');
+        const all = args.includes('--all') || args.includes('-a') || args.includes('--include-hidden');
 
         let md = '';
         const mdCell = value => String(value).replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
