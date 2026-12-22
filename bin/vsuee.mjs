@@ -366,6 +366,40 @@ async function main() {
 
   try {
     if (sessionClearIntent && !clearSession) throw new Error('Usage: vsuee session clear [--json]');
+    let exportCourseId = null;
+    if (command === 'export') {
+      const selectors = [];
+      let sawCommand = false;
+      const outputFlags = new Set(['--out', '--dest', '--file', '-o']);
+      const toggles = new Set(['--all', '-a', '--json']);
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (toggles.has(arg)) continue;
+        const flag = arg.split('=', 1)[0];
+        if (outputFlags.has(flag) || flag === '--course') {
+          const value = arg.includes('=') ? arg.slice(flag.length + 1) : args[++i];
+          if (flag === '--course') selectors.push(value);
+          else if (!value || value.startsWith('-')) throw new Error('Specify an export file after the output option.');
+          continue;
+        }
+        if (arg === 'export' && !sawCommand) {
+          sawCommand = true;
+          continue;
+        }
+        // A raw malformed positional value must never disappear into an
+        // unfiltered catalog via the shared command-line fallback.
+        selectors.push(arg);
+      }
+      if (selectors.length > 1) throw new Error('Specify one course ID, using --course or a positional argument.');
+      if (selectors.length) {
+        const value = selectors[0];
+        if (!/^\d+$/.test(value ?? '') || Number(value) < 1 || !Number.isSafeInteger(Number(value))) {
+          throw new Error('Course ID must be a positive integer.');
+        }
+        exportCourseId = String(Number(value));
+      }
+    }
+
     // Local clearing and offline snapshot comparisons do not need session state.
     const liveDiff = command === 'diff' && args.includes('--live');
     if (!clearSession && (command !== 'diff' || liveDiff)) {
@@ -1820,31 +1854,37 @@ async function main() {
       }
 
       case 'export': {
-        const courseId = getArg('--course') || getPositionalArg(1);
+        const courseId = exportCourseId;
         const outFile = getArg('--out') || getArg('--dest') || getArg('--file') || getArg('-o');
         const all = args.includes('--all') || args.includes('-a');
 
         let md = '';
+        const mdCell = value => String(value).replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
         if (courseId) {
-          const c = await client.getCourseContents(courseId);
+          const c = await client.getCourseContents(courseId, { requireMatchingCourseView: true });
           md += `# ${c.title} (ID: ${c.id})\n\n`;
           md += `Portal Link: [${c.title}](${c.url})\n\n`;
 
+          let failed = false;
           try {
-            const assigns = await client.getAssignments(courseId);
+            const assigns = await client.getAssignments(courseId, {
+              strict: true, alignListingColumns: true, requireRecognizedEmpty: true,
+              onIncomplete: () => { failed = true; },
+            });
             if (assigns && assigns.length > 0) {
               md += `## Assignments & Deadlines (${assigns.length})\n\n`;
               md += `| ID | Assignment | Due Date | Status | Grade | Link |\n`;
               md += `|---|---|---|---|---|---|\n`;
               for (const a of assigns) {
                 const link = a.link ? `[View Assignment](${a.link})` : 'N/A';
-                md += `| ${a.id} | ${(a.name || 'Untitled').replace(/\|/g, '-')} | ${a.duedate || 'No due date'} | ${a.submissionStatus || 'Pending'} | ${a.grade || 'No grade'} | ${link} |\n`;
+                md += `| ${a.id} | ${mdCell(a.name || 'Untitled')} | ${mdCell(a.duedate || 'No due date')} | ${mdCell(a.submissionStatus || 'Pending')} | ${mdCell(a.grade || 'No grade')} | ${link} |\n`;
               }
               md += '\n';
             }
           } catch {
-            // continue if assignments unavailable
+            failed = true;
           }
+          if (failed) md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
 
           for (const s of c.sections) {
             md += `## Section ${s.number}: ${s.name}${s.hidden ? ' *(Hidden)*' : ''}\n\n`;
@@ -1863,24 +1903,69 @@ async function main() {
             md += '\n';
           }
         } else {
-          const courses = await client.getCourses({ all });
-          md += `# Enrolled Courses Catalog (${courses.length} courses)\n\n`;
+          let courses = [];
+          let failed = false;
+          try {
+            const catalog = await client.getCourses({
+              all, strict: true, requireVerifiedCatalog: true,
+              onIncomplete: () => { failed = true; },
+            });
+            const seenCourseIds = new Set();
+            courses = catalog.filter(course => {
+              const value = course?.id;
+              const id = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+              if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)) || seenCourseIds.has(id)) {
+                failed = true;
+                return false;
+              }
+              seenCourseIds.add(id);
+              return true;
+            });
+            md += failed
+              ? `# Enrolled Courses Catalog (${courses.length} verified)\n\n`
+              : `# Enrolled Courses Catalog (${courses.length} courses)\n\n`;
+          } catch {
+            failed = true;
+            md += "# Enrolled Courses Catalog (course list unavailable)\n\n";
+          }
 
           try {
-            const assigns = await client.getAssignments();
-            if (assigns && assigns.length > 0) {
-              md += `## Upcoming Deadlines & Action Items (${assigns.length})\n\n`;
+            const assigns = [];
+            const ambiguousModules = new Set();
+            for (const course of courses) {
+              try {
+                const rows = await client.getAssignments(course.id, {
+                  strict: true, alignListingColumns: true, requireRecognizedEmpty: true,
+                  onIncomplete: () => { failed = true; },
+                  onAmbiguousAssignment: id => { ambiguousModules.add(id); },
+                });
+                assigns.push(...rows.map(row => ({ ...row, coursename: course.fullname })));
+              } catch {
+                failed = true;
+              }
+            }
+            const seenModules = new Set();
+            const duplicateModules = new Set(ambiguousModules);
+            for (const row of assigns) {
+              if (seenModules.has(row.id)) duplicateModules.add(row.id);
+              else seenModules.add(row.id);
+            }
+            if (duplicateModules.size) failed = true;
+            const verified = assigns.filter(row => !duplicateModules.has(row.id));
+            if (failed) md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
+            if (verified.length > 0) {
+              md += `## Upcoming Deadlines & Action Items (${verified.length})\n\n`;
               md += `| Course | Assignment | Due Date | Status | Grade | Link |\n`;
               md += `|---|---|---|---|---|---|\n`;
-              for (const a of assigns) {
+              for (const a of verified) {
                 const cName = a.coursename || (a.courseid ? `Course ${a.courseid}` : 'General');
                 const link = a.link ? `[View Assignment](${a.link})` : 'N/A';
-                md += `| ${cName.replace(/\|/g, '-')} | ${(a.name || 'Untitled').replace(/\|/g, '-')} | ${a.duedate || 'No due date'} | ${a.submissionStatus || 'Pending'} | ${a.grade || 'No grade'} | ${link} |\n`;
+                md += `| ${mdCell(cName)} | ${mdCell(a.name || 'Untitled')} | ${mdCell(a.duedate || 'No due date')} | ${mdCell(a.submissionStatus || 'Pending')} | ${mdCell(a.grade || 'No grade')} | ${link} |\n`;
               }
               md += '\n';
             }
           } catch {
-            // continue if assignments unavailable
+            md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
           }
 
           for (const c of courses) {
