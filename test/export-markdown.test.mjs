@@ -79,6 +79,10 @@ const mock = [
   "  layout['foreign-self-close'] = table(definition, healthy + row(77, canonicalLink, '<td><svg aria-label=\"Private date\"/></td><td>Submitted</td><td>Pending grade</td>') + row(78, 'href=\"/mod/assign/view.php?id=78\"', '<td><svg aria-hidden=\"true\"/>April 19</td><td>Submitted</td><td>Pending grade</td>'));",
   "  layout['bad-empty-sibling'] = table(definition, healthy) + stock.replace('colspan=\"4\"', 'colspan=\"3\"');",
   "  layout['good-empty-sibling'] = table(definition, healthy) + stock;",
+  "  const unframed = row(77, canonicalLink, full).replace('<tr>', '').replace('</tr>', '');",
+  "  layout['body-missing-row'] = table(definition, healthy) + table(definition, '') + table(definition, row78);",
+  "  layout['unframed-sibling'] = table(definition, healthy + unframed + row78);",
+  "  layout['hidden-header-icon'] = table(definition, healthy) + table(definition, row78).replace('>Assignments</th>', '><svg aria-hidden=\"true\"/>Assignments</th>');",
   "  const extra = list[process.env.CASE];",
   "  const body = layout[process.env.CASE] ?? (extra ? table(definition, (process.env.CASE === 'nested-hidden' ? '' : healthy) + extra) : table(id === '43' ? ['Week', ...definition] : definition, dataRows));",
   "  const authenticated = process.env.CASE === 'wrong-page-type' ? '<body id=\"page-mod-forum-index\" class=\"course-42\">' + body + '</body>' : process.env.CASE === 'encoded-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-&#57;&#57;\">' + body + '</body>' : process.env.CASE === 'wrong-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-99\">' + body + '</body>' : body;",
@@ -507,4 +511,21 @@ test('a malformed empty sibling still warns beside a verified table', () => {
   const good = run('good-empty-sibling', ['--course', '42']);
   assert.match(good, /Task 42 \| March 10/);
   assert.ok(!good.includes(warning));
+});
+
+test('missing and unframed rows warn without discarding independently verified siblings', () => {
+  for (const scenario of ['body-missing-row', 'unframed-sibling']) {
+    const md = run(scenario, ['--course', '42']);
+    assert.match(md, /Task 42 \| March 10/, scenario);
+    assert.match(md, /Task 78 \| March 10/, scenario);
+    assert.doesNotMatch(md, /Task 77/, scenario);
+    assert.equal(md.split(warning).length - 1, 1, scenario);
+  }
+});
+
+test('a self-closing hidden heading icon does not erase complete sibling tables', () => {
+  const md = run('hidden-header-icon', ['--course', '42']);
+  assert.match(md, /Task 42 \| March 10/);
+  assert.match(md, /Task 78 \| March 10/);
+  assert.ok(!md.includes(warning));
 });
