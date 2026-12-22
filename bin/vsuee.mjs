@@ -1851,7 +1851,10 @@ async function main() {
           let courses = [];
           let failed = false;
           try {
-            const catalog = await client.getCourses({ all, strict: true, requireVerifiedCatalog: true });
+            const catalog = await client.getCourses({
+              all, strict: true, requireVerifiedCatalog: true,
+              onIncomplete: () => { failed = true; },
+            });
             const seenCourseIds = new Set();
             courses = catalog.filter(course => {
               const id = String(course?.id ?? '');

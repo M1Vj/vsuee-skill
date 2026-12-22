@@ -14,9 +14,9 @@ const mock = [
   "globalThis.fetch = async () => { throw Error('Unexpected network'); };",
   "const cases = { '42': { id: 42, fullname: 'Visible Course', viewurl: 'https://example.invalid/course/42' }, '43': { id: 43, fullname: 'Hidden Course', viewurl: 'https://example.invalid/course/43', hidden: true } };",
   'MoodleClient.prototype.init = async function () { this.baseUrl = "https://example.invalid"; };',
-  "const catalogCases = ['catalog-refused', 'catalog-login', 'catalog-authoritative-empty', 'catalog-unknown', 'catalog-invalid-id', 'catalog-fallback-hidden'];",
+  "const catalogCases = ['catalog-refused', 'catalog-login', 'catalog-authoritative-empty', 'catalog-unknown', 'catalog-invalid-id', 'catalog-fallback-hidden', 'catalog-bad-date', 'catalog-null-record', 'catalog-filter-hidden'];",
   "if (!catalogCases.includes(process.env.CASE)) MoodleClient.prototype.getCourses = async ({ all } = {}) => all ? Object.values(cases) : [cases[42]];",
-  "MoodleClient.prototype.callAjax = async () => { if (process.env.CASE === 'catalog-authoritative-empty') return { courses: [] }; if (process.env.CASE === 'catalog-invalid-id') return { courses: [{id:42,fullname:'Visible Course'}, {fullname:'Unverified Course'}] }; throw Error('Offline synthetic catalog'); };",
+  "MoodleClient.prototype.callAjax = async () => { if (process.env.CASE === 'catalog-authoritative-empty') return { courses: [] }; if (process.env.CASE === 'catalog-invalid-id') return { courses: [{id:42,fullname:'Visible Course'}, {fullname:'Unverified Course'}] }; if (process.env.CASE === 'catalog-bad-date') return { courses: [{id:42,fullname:'Visible Course'}, {id:43,fullname:'Hidden Course',enddate:'bad'}] }; if (process.env.CASE === 'catalog-null-record') return { courses: [{id:42,fullname:'Visible Course'}, null] }; if (process.env.CASE === 'catalog-filter-hidden') return { courses: [{id:42,fullname:'Visible Course'}, {id:43,fullname:'Hidden Course',hidden:true}] }; throw Error('Offline synthetic catalog'); };",
   "MoodleClient.prototype.getCourseContents = async id => ({ id, title: cases[id].fullname, url: cases[id].viewurl, sections: [] });",
   'MoodleClient.prototype.fetchWithAuth = async function (value) {',
   '  const url = new URL(value);',
@@ -54,6 +54,7 @@ const mock = [
   "  const misplaced = row(77, canonicalLink, '<th>March 10</th><td>Submitted</td><td>Pending grade</td><td>Comment</td>');",
   "  const table = (columns, rows) => '<table>' + headers(columns) + '<tbody>' + rows + '</tbody></table>';",
   "  const layout = { 'swapped-heading': table(definition, healthy) + table(['Assignments', 'Submission', 'Due date', 'Grade'], row(77, canonicalLink, full)), 'optional-row-end': table(definition, row(77, canonicalLink, full).replace('</tr>', '') + healthy), 'unterminated-link': table(definition, healthy + row(77, canonicalLink, full).replace('</a>', '')), 'missing-link': table(definition, healthy + row(77, '', full)), 'bad-heading-cell': table(definition, healthy + misplaced), 'hidden-merged-cell': table(definition, healthy + row(77, canonicalLink, full.replace('<td>', '<td hidden colspan=\"2\">'))), 'whitespace-important': table(definition, healthy + row(77, canonicalLink, '<td><span style=\"display:none ! important\">Private date</span></td><td>Submitted</td><td>Pending grade</td>')), 'markdown-fields': table(definition, healthy + row(77, canonicalLink, '<td>&nbsp;</td><td>Submitted | review\\n pending</td><td>Pending grade</td>')), 'inline-hidden': table(definition, healthy + row(77, canonicalLink, full).replace('<tr>', '<tr style=\"display: /* comment */ none !important; color: blue\">')) };",
+  "  Object.assign(layout, { 'bare-swapped-heading': table(definition, healthy) + table(['Assignments', 'Submission', 'Due date', 'Grade'], row(77, canonicalLink, full)).replace('<thead>', '').replace('</thead>', ''), 'wrong-section-width': table(definition, healthy + row(77, canonicalLink, full).replace('<tr>', '<tr><td>Fake Section</td>')), 'headed-no-links': table(definition, healthy) + table(definition, row(77, '', full)), 'implicit-hidden-cell-end': table(definition, healthy + row(77, canonicalLink, '<td hidden>Private date<td>Submitted</td><td>Pending grade</td>')), 'entity-hidden-break': table(definition, healthy + row(77, canonicalLink, '<td><span aria-hidden=\"&#116;rue\">Private date</span></td><td>Submitted</td><td>Pending grade</td>') + row(78, 'href=\"/mod/assign/view.php?id=78\"', '<td>May 10<br>12:00 PM</td><td>Submitted</td><td>Pending grade</td>')) });",
   "  const extra = list[process.env.CASE];",
   "  const body = layout[process.env.CASE] ?? (extra ? '<table>' + (process.env.CASE === 'nested-hidden' ? '' : healthy) + extra + '</table>' : html);",
   "  const response = new Response(body);",
@@ -248,4 +249,38 @@ test('normalizes deadline and status text without breaking Markdown cells', () =
   const hidden = run('whitespace-important', ['--course', '42']);
   assert.match(hidden, /Task 77 \| Unavailable \| Submitted/);
   assert.doesNotMatch(hidden, /Private date/);
+});
+
+test('explicit headers verify the row width and flag unreadable sibling tables', () => {
+  for (const scenario of ['bare-swapped-heading', 'wrong-section-width', 'headed-no-links']) {
+    const md = run(scenario, ['--course', '42']);
+    assert.match(md, /Task 42 \| March 10 \| Submitted/, scenario);
+    assert.doesNotMatch(md, /Task 77|\/view.php\?id=77/, scenario);
+    assert.equal(md.split(warning).length - 1, 1, scenario);
+  }
+});
+test('preserves meaningful line breaks and honors encoded hidden flags', () => {
+  const md = run('entity-hidden-break', ['--course', '42']);
+  assert.match(md, /Task 77 \| Unavailable \| Submitted/);
+  assert.match(md, /Task 78 \| May 10 12:00 PM \| Submitted/);
+  assert.doesNotMatch(md, /Private date/);
+});
+test('keeps healthy catalog records when a sibling is invalid', () => {
+  const partial = run('catalog-null-record', []);
+  assert.match(partial, /Visible deadline/);
+  assert.equal(partial.split(warning).length - 1, 1);
+  const dates = run('catalog-bad-date', []);
+  assert.match(dates, /Visible deadline/);
+  assert.match(dates, /Hidden deadline/);
+  const visible = run('catalog-filter-hidden', []);
+  assert.match(visible, /Visible deadline/);
+  assert.doesNotMatch(visible, /Hidden deadline|Hidden Course/);
+  assert.match(run('catalog-filter-hidden', ['--all']), /Hidden deadline/);
+});
+
+test('implicitly closed hidden cell does not swallow subsequent columns or siblings', () => {
+  const md = run('implicit-hidden-cell-end', ['--course', '42']);
+  assert.match(md, /Task 42 \| March 10 \| Submitted/);
+  assert.match(md, /Task 77 \| Unavailable \| Submitted \| Pending grade/);
+  assert.doesNotMatch(md, /Private date/);
 });
