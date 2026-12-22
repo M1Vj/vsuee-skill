@@ -70,6 +70,38 @@ for (const [name, first, numeric, force, existing, resourceFolder] of [
     });
   });
 }
+
+for (const [label, first, force] of [
+  ['forced overwrite', 'Report.pdf', true],
+  ['skipped existing file', 'Report', false],
+]) {
+  test('keeps case-only duplicate outputs safe: ' + label, async t => {
+    const { client, dir } = await folderNamesFixture(t, [first, 'report.pdf', 'Later.pdf']);
+    const original = path.join(dir, 'Report.pdf');
+    const alternate = path.join(dir, 'report.pdf');
+    await fs.writeFile(original, folderNamesContents[0]);
+    const aliasing = await fs.access(alternate).then(() => true, error => {
+      assert.equal(error.code, 'ENOENT');
+      return false;
+    });
+    if (force) await fs.unlink(original);
+
+    const download = client.downloadModule(folderNamesUrl, dir, { force });
+    if (aliasing) {
+      await assert.rejects(download, {
+        code: 'FOLDER_OUTPUT_NAME_COLLISION',
+        committedFileCount: force ? 2 : 1,
+      });
+      assert.deepEqual((await fs.readdir(dir)).sort(), ['Later.pdf', 'Report.pdf']);
+    } else {
+      assert.equal((await download).fileCount, 3);
+      assert.equal(await fs.readFile(alternate, 'utf8'), folderNamesContents[1]);
+    }
+    assert.equal(await fs.readFile(original, 'utf8'), folderNamesContents[0]);
+    assert.equal(await fs.readFile(path.join(dir, 'Later.pdf'), 'utf8'), folderNamesContents[2]);
+  });
+}
+
 test('keeps a duplicate output failure terminal if a later file also fails', async t => {
   const { client, dir, seen } = await folderNamesFixture(t, ['Report', 'Report.pdf', 'Later.pdf'], folderNamesUrl, true);
   await assert.rejects(() => client.downloadModule('7', dir), err => {
