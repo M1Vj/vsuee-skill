@@ -368,16 +368,36 @@ async function main() {
     if (sessionClearIntent && !clearSession) throw new Error('Usage: vsuee session clear [--json]');
     let exportCourseId = null;
     if (command === 'export') {
-      const courseFlags = args.filter(arg => arg === '--course' || arg.startsWith('--course='));
-      if (courseFlags.length > 1 || (courseFlags.length && getPositionalArg(1) !== null)) {
-        throw new Error('Specify one course ID, using --course or a positional argument.');
+      const selectors = [];
+      let sawCommand = false;
+      const outputFlags = new Set(['--out', '--dest', '--file', '-o']);
+      const toggles = new Set(['--all', '-a', '--json']);
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (toggles.has(arg)) continue;
+        const flag = arg.split('=', 1)[0];
+        if (outputFlags.has(flag) || flag === '--course') {
+          const value = arg.includes('=') ? arg.slice(flag.length + 1) : args[++i];
+          if (flag === '--course') selectors.push(value);
+          else if (!value || value.startsWith('-')) throw new Error('Specify an export file after the output option.');
+          continue;
+        }
+        if (arg === 'export' && !sawCommand) {
+          sawCommand = true;
+          continue;
+        }
+        // A raw malformed positional value must never disappear into an
+        // unfiltered catalog via the shared command-line fallback.
+        selectors.push(arg);
       }
-      const value = courseFlags.length ? getArg('--course') : getPositionalArg(1);
-      if ((courseFlags.length || value !== null)
-        && (!/^\d+$/.test(value ?? '') || Number(value) < 1 || !Number.isSafeInteger(Number(value)))) {
-        throw new Error('Course ID must be a positive integer.');
+      if (selectors.length > 1) throw new Error('Specify one course ID, using --course or a positional argument.');
+      if (selectors.length) {
+        const value = selectors[0];
+        if (!/^\d+$/.test(value ?? '') || Number(value) < 1 || !Number.isSafeInteger(Number(value))) {
+          throw new Error('Course ID must be a positive integer.');
+        }
+        exportCourseId = String(Number(value));
       }
-      if (value !== null) exportCourseId = String(Number(value));
     }
 
     // Local clearing and offline snapshot comparisons do not need session state.

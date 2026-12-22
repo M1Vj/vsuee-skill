@@ -61,9 +61,11 @@ const mock = [
   "  layout['conflicting-duplicates'] = table(definition, healthy + row(77, canonicalLink, full) + row(77, canonicalLink, full.replace('March 10', 'April 19')));",
   "  layout['stock-divider'] = table(['Week', ...definition], healthy.replace('<tr>', '<tr><td>Week 1</td>') + '<td colspan=\"5\"><div class=\"tabledivider\"></div></td>' + row(77, canonicalLink, full).replace('<tr>', '<tr><td>Week 2</td>'));",
   "  layout['hidden-body-implicit-end'] = table(definition, healthy) + '<table>' + headers(definition) + '<tbody hidden>' + row(77, canonicalLink, full) + '<tbody>' + row(78, 'href=\"/mod/assign/view.php?id=78\"', full) + '</tbody></table>';",
+  "  const row78 = row(78, 'href=\"/mod/assign/view.php?id=78\"', full);",
+  "  Object.assign(layout, { 'multi-heading': table(definition, healthy) + table(definition, row(77, canonicalLink, full)).replace('</thead>', '<tr><td>Alternate submission column</td></tr></thead>'), 'mixed-heading': table(definition, healthy) + table(definition, row(77, canonicalLink, full)).replace('</th><th>Due date', '</th><td>Alternate column</td><th>Due date'), 'nested-unverified': table(definition, healthy + '<tr><td colspan=\"4\"><table>' + row(77, canonicalLink, full) + '</table></td></tr>' + row78), 'missing-cell-end': table(definition, healthy + row(77, canonicalLink, full.replace('</td><td>Submitted', '<td>Submitted') + '<td>Unrelated</td>') + row78), 'implicit-hidden-header': table(definition, healthy) + table(definition, row(77, canonicalLink, full)).replace('<th>Grade</th>', '<th hidden>Grade') + table(definition, row78), 'relative-unsupported': table(definition, healthy) + table(['Assignments', 'Submission', 'Due date', 'Grade'], row(77, 'href=\"view.php?id=77\"', full)) });",
   "  const extra = list[process.env.CASE];",
   "  const body = layout[process.env.CASE] ?? (extra ? table(definition, (process.env.CASE === 'nested-hidden' ? '' : healthy) + extra) : table(id === '43' ? ['Week', ...definition] : definition, dataRows));",
-  "  const authenticated = process.env.CASE === 'wrong-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-99\">' + body + '</body>' : body;",
+  "  const authenticated = process.env.CASE === 'encoded-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-&#57;&#57;\">' + body + '</body>' : process.env.CASE === 'wrong-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-99\">' + body + '</body>' : body;",
   "  const response = new Response(authenticated);",
 
   "  const responseUrl = process.env.CASE === 'populated-wrong-course' ? new URL('?id=999', url).href : process.env.CASE === 'populated-wrong-origin' ? 'https://other.invalid' + url.pathname + url.search : url.href;",
@@ -86,7 +88,7 @@ function run(mode, args, file = false, invalid = false) {
     assert.ifError(res.error);
     if (invalid) {
       assert.equal(res.status, 1);
-      assert.match(res.stderr, /Course ID must be a positive integer|Specify one course ID/);
+      assert.match(res.stderr, /Course ID must be a positive integer|Specify one course ID|Specify an export file/);
       assert.doesNotMatch(res.stdout, /deadline|Course/);
       assert.throws(() => readFileSync(out, 'utf8'), { code: 'ENOENT' });
       return '';
@@ -376,4 +378,22 @@ test('implicitly closed hidden table sections do not swallow verified siblings',
   assert.match(md, /Task 42 \| March 10/);
   assert.match(md, /Task 78 \| March 10/);
   assert.doesNotMatch(md, /Task 77/);
+});
+
+test('malformed positional arguments never broaden a Markdown export', () => {
+  for (const args of [[''], ['-1'], ['42', '43'], ['--unknown'], ['--out=']]) run('healthy', args, true, true);
+});
+test('one complete heading and cell layout are required; later siblings stay visible', () => {
+  for (const scenario of ['multi-heading', 'mixed-heading', 'nested-unverified', 'missing-cell-end', 'implicit-hidden-header', 'relative-unsupported']) {
+    const md = run(scenario, ['--course', '42']);
+    assert.match(md, /Task 42 \| March 10/, scenario);
+    assert.doesNotMatch(md, /Task 77/, scenario);
+    assert.equal(md.split(warning).length - 1, 1, scenario);
+    if (['nested-unverified', 'missing-cell-end', 'implicit-hidden-header'].includes(scenario)) assert.match(md, /Task 78 \| March 10/, scenario);
+  }
+});
+test('an encoded conflicting course body is still rejected', () => {
+  const md = run('encoded-body-course', ['--course', '42']);
+  assert.doesNotMatch(md, /Visible deadline/);
+  assert.equal(md.split(warning).length - 1, 1);
 });
