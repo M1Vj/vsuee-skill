@@ -1683,7 +1683,11 @@ async function main() {
         if (isJson) {
           console.log(JSON.stringify(diffResult, null, 2));
         } else {
-          console.log(sm.formatDiffReport(diffResult, { context: 'diff', savedSnapshots: !live }));
+          console.log(sm.formatDiffReport(diffResult, {
+            context: 'diff',
+            savedSnapshots: !live,
+            savedCourseScope: !live && courseId && oldSnapshot ? { courseId, oldSnapshot, newSnapshot } : null,
+          }));
         }
         break;
       }
