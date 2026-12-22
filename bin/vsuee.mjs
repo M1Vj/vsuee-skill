@@ -366,8 +366,23 @@ async function main() {
 
   try {
     if (sessionClearIntent && !clearSession) throw new Error('Usage: vsuee session clear [--json]');
-    // Local clearing does not need to load credentials or create the config directory.
-    if (!clearSession) {
+    let exportCourseId = null;
+    if (command === 'export') {
+      const courseFlags = args.filter(arg => arg === '--course' || arg.startsWith('--course='));
+      if (courseFlags.length > 1 || (courseFlags.length && getPositionalArg(1) !== null)) {
+        throw new Error('Specify one course ID, using --course or a positional argument.');
+      }
+      const value = courseFlags.length ? getArg('--course') : getPositionalArg(1);
+      if ((courseFlags.length || value !== null)
+        && (!/^\d+$/.test(value ?? '') || Number(value) < 1 || !Number.isSafeInteger(Number(value)))) {
+        throw new Error('Course ID must be a positive integer.');
+      }
+      if (value !== null) exportCourseId = String(Number(value));
+    }
+
+    // Local clearing and offline snapshot comparisons do not need session state.
+    const liveDiff = command === 'diff' && args.includes('--live');
+    if (!clearSession && (command !== 'diff' || liveDiff)) {
       try {
         await client.init();
       } catch (err) {
@@ -1658,7 +1673,7 @@ async function main() {
 
       case 'diff': {
         const sm = new SyncManager();
-        const live = args.includes('--live');
+        const live = liveDiff;
         const all = args.includes('--all') || args.includes('-a');
         const courseId = getArg('--course') || getPositionalArg(1);
 
@@ -1680,9 +1695,16 @@ async function main() {
         const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
 
         if (isJson) {
-          console.log(JSON.stringify(diffResult, null, 2));
+          const output = !live && courseId && diffResult.isInitial
+            ? sm.scopeInitialSavedCourseDiff(diffResult, newSnapshot, courseId)
+            : diffResult;
+          console.log(JSON.stringify(output, null, 2));
         } else {
-          console.log(sm.formatDiffReport(diffResult, { context: 'diff', savedSnapshots: !live }));
+          console.log(sm.formatDiffReport(diffResult, {
+            context: 'diff',
+            savedSnapshots: !live,
+            savedCourseScope: !live && courseId && oldSnapshot ? { courseId, oldSnapshot, newSnapshot } : null,
+          }));
         }
         break;
       }
@@ -1799,7 +1821,7 @@ async function main() {
       }
 
       case 'export': {
-        const courseId = getArg('--course') || getPositionalArg(1);
+        const courseId = exportCourseId;
         const outFile = getArg('--out') || getArg('--dest') || getArg('--file') || getArg('-o');
         const all = args.includes('--all') || args.includes('-a');
 

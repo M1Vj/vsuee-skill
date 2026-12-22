@@ -44,7 +44,7 @@ const mock = [
   "  const inertRows = process.env.CASE === 'mixed-inert' ? '<!--' + inertRow + '--><template><script>\"</template>\";</script><template>' + inertRow + '</template></template><div hidden><template>' + inertRow + '</template></div>' + inertRow.replace('<tr>', '<tr aria-hidden=\"true\">') : '';",
   "  const sampleTitle = process.env.CASE === 'quoted-examples' ? ' title=\"Displayed text: <script> and <!--\"' : '';",
   "  const hideDue = process.env.CASE === 'hidden-due-cell';",
-  "  const html = '<table>' + inertRows + '<tr>' + section + '<td><a' + sampleTitle + ' href=\"/mod/assign/view.php?id=' + id + '\">' + name + '</a></td><td' + (hideDue ? ' hidden' : '') + '>' + due + '</td><td>Not submitted</td><td>' + (hideDue ? 'Pending grade' : 'No grade') + '</td></tr></table>';",
+  "  const dataRows = inertRows + '<tr>' + section + '<td><a' + sampleTitle + ' href=\"/mod/assign/view.php?id=' + id + '\">' + name + '</a></td><td' + (hideDue ? ' hidden' : '') + '>' + due + '</td><td>Not submitted</td><td>' + (hideDue ? 'Pending grade' : 'No grade') + '</td></tr>';",
   "  const row = (id, href, detail) => '<tr><td><a ' + href + '>Task ' + id + '</a></td>' + detail + '</tr>';",
   "  const full = '<td>March 10</td><td>Submitted</td><td>Pending grade</td>';",
   "  const list = { 'nested-hidden': row(42, 'href=\"/mod/assign/view.php?id=42\"', '<td><span hidden>Private date</span></td><td><span aria-hidden=\"true\">Private status</span></td><td><span hidden>Private grade</span></td>'), 'missing-cell': row(77, 'href=\"/mod/assign/view.php?id=77\"', '<td>Submitted</td><td>Pending grade</td>'), 'attribute-only': row(77, 'data-href=\"/mod/assign/view.php?id=77\"', full), 'unsupported-link': row(77, 'href=\"/mod/assign/view.php?id=77&amp;lang=en\"', full) };",
@@ -57,9 +57,15 @@ const mock = [
   "  const layout = { 'swapped-heading': table(definition, healthy) + table(['Assignments', 'Submission', 'Due date', 'Grade'], row(77, canonicalLink, full)), 'optional-row-end': table(definition, row(77, canonicalLink, full).replace('</tr>', '') + healthy), 'unterminated-link': table(definition, healthy + row(77, canonicalLink, full).replace('</a>', '')), 'missing-link': table(definition, healthy + row(77, '', full)), 'bad-heading-cell': table(definition, healthy + misplaced), 'hidden-merged-cell': table(definition, healthy + row(77, canonicalLink, full.replace('<td>', '<td hidden colspan=\"2\">'))), 'whitespace-important': table(definition, healthy + row(77, canonicalLink, '<td><span style=\"display:none ! important\">Private date</span></td><td>Submitted</td><td>Pending grade</td>')), 'markdown-fields': table(definition, healthy + row(77, canonicalLink, '<td>&nbsp;</td><td>Submitted | review\\n pending</td><td>Pending grade</td>')), 'inline-hidden': table(definition, healthy + row(77, canonicalLink, full).replace('<tr>', '<tr style=\"display: /* comment */ none !important; color: blue\">')) };",
   "  Object.assign(layout, { 'bare-swapped-heading': table(definition, healthy) + table(['Assignments', 'Submission', 'Due date', 'Grade'], row(77, canonicalLink, full)).replace('<thead>', '').replace('</thead>', ''), 'wrong-section-width': table(definition, healthy + row(77, canonicalLink, full).replace('<tr>', '<tr><td>Fake Section</td>')), 'headed-no-links': table(definition, healthy) + table(definition, row(77, '', full)), 'implicit-hidden-cell-end': table(definition, healthy + row(77, canonicalLink, '<td hidden>Private date<td>Submitted</td><td>Pending grade</td>')), 'entity-hidden-break': table(definition, healthy + row(77, canonicalLink, '<td><span aria-hidden=\"&#116;rue\">Private date</span></td><td>Submitted</td><td>Pending grade</td>') + row(78, 'href=\"/mod/assign/view.php?id=78\"', '<td>May 10<br>12:00 PM</td><td>Submitted</td><td>Pending grade</td>')) });",
   "  Object.assign(layout, { 'prefixed-header': table(definition, healthy) + table(['Assignments', 'Submission', 'Due date', 'Grade'], row(77, canonicalLink, full)).replace('<thead>', '<caption>Assignments</caption><!-- notes -->').replace('</thead>', ''), 'nested-withheld': table(definition, healthy + row(77, canonicalLink, '<td hidden><table>' + row(78, 'href=\"/mod/assign/view.php?id=78\"', '<td>Private date</td><td>Private status</td><td>Private grade</td>') + '</table></td><td>Submitted</td><td>Pending grade</td>')), 'hidden-row-end': table(definition, row(77, canonicalLink, full).replace('<tr>', '<tr hidden>').replace('</tr>', '') + healthy), 'unsafe-assignment-id': table(definition, healthy + row(77, 'href=\"/mod/assign/view.php?id=9007199254740993\"', full)) });",
+  "  Object.assign(layout, { 'hidden-head': table(definition, healthy) + table(['Assignments', 'Submission', 'Due date', 'Grade'], row(77, canonicalLink, full)).replace('<thead>', '<thead hidden>'), 'divider-before-bare-head': table(definition, healthy) + table(['Assignments', 'Submission', 'Due date', 'Grade'], row(77, canonicalLink, full)).replace('<thead>', '<tr><td colspan=\"4\">Week divider</td></tr>').replace('</thead>', ''), 'headerless': table(definition, healthy) + '<table>' + row(77, canonicalLink, full) + '</table>' });",
+  "  layout['conflicting-duplicates'] = table(definition, healthy + row(77, canonicalLink, full) + row(77, canonicalLink, full.replace('March 10', 'April 19')));",
+  "  layout['stock-divider'] = table(['Week', ...definition], healthy.replace('<tr>', '<tr><td>Week 1</td>') + '<td colspan=\"5\"><div class=\"tabledivider\"></div></td>' + row(77, canonicalLink, full).replace('<tr>', '<tr><td>Week 2</td>'));",
+  "  layout['hidden-body-implicit-end'] = table(definition, healthy) + '<table>' + headers(definition) + '<tbody hidden>' + row(77, canonicalLink, full) + '<tbody>' + row(78, 'href=\"/mod/assign/view.php?id=78\"', full) + '</tbody></table>';",
   "  const extra = list[process.env.CASE];",
-  "  const body = layout[process.env.CASE] ?? (extra ? '<table>' + (process.env.CASE === 'nested-hidden' ? '' : healthy) + extra + '</table>' : html);",
-  "  const response = new Response(body);",
+  "  const body = layout[process.env.CASE] ?? (extra ? table(definition, (process.env.CASE === 'nested-hidden' ? '' : healthy) + extra) : table(id === '43' ? ['Week', ...definition] : definition, dataRows));",
+  "  const authenticated = process.env.CASE === 'wrong-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-99\">' + body + '</body>' : body;",
+  "  const response = new Response(authenticated);",
+
   "  const responseUrl = process.env.CASE === 'populated-wrong-course' ? new URL('?id=999', url).href : process.env.CASE === 'populated-wrong-origin' ? 'https://other.invalid' + url.pathname + url.search : url.href;",
   "  Object.defineProperty(response, 'url', { value: responseUrl });",
   "  return response;",
@@ -68,7 +74,7 @@ const mock = [
   'await import(' + JSON.stringify(pathToFileURL(cli).href) + ');'
 ].join('\n');
 
-function run(mode, args, file = false) {
+function run(mode, args, file = false, invalid = false) {
   const dir = mkdtempSync(join(tmpdir(), 'vsuee-markdown-'));
   try {
     const preload = join(dir, 'mock.mjs');
@@ -78,6 +84,13 @@ function run(mode, args, file = false) {
       cwd: dir, env: { HOME: dir, TMPDIR: dir, CASE: mode }, encoding: 'utf8', timeout: 4000,
     });
     assert.ifError(res.error);
+    if (invalid) {
+      assert.equal(res.status, 1);
+      assert.match(res.stderr, /Course ID must be a positive integer|Specify one course ID/);
+      assert.doesNotMatch(res.stdout, /deadline|Course/);
+      assert.throws(() => readFileSync(out, 'utf8'), { code: 'ENOENT' });
+      return '';
+    }
     assert.equal(res.status, 0, res.stderr);
     const md = file ? readFileSync(out, 'utf8') : res.stdout;
     assert.doesNotMatch(md, /Synthetic refusal|Session expired/);
@@ -313,9 +326,54 @@ test('rejects nonprimitive catalog IDs before rendering or constructing links', 
 test('strict course-view check cannot label a requested course using a redirect', async () => {
   const client = new MoodleClient();
   client.baseUrl = 'https://example.invalid';
-  client.fetchWithAuth = async () => Object.defineProperty(new Response('<h1>Wrong course</h1>'), 'url', {
-    value: 'https://example.invalid/course/view.php?id=99',
+  const response = (query, title = 'Wrong course') => Object.defineProperty(new Response(`<h1>${title}</h1>`), 'url', {
+    value: `https://example.invalid/course/view.php?${query}`,
   });
-  await assert.rejects(client.getCourseContents('42', { requireMatchingCourseView: true }), /verify the requested course/);
-  assert.equal((await client.getCourseContents('42')).title, 'Wrong course');
+  for (const query of ['id=99', 'id=42&name=Other', 'id=42&idnumber=Other']) {
+    client.fetchWithAuth = async () => response(query);
+    await assert.rejects(client.getCourseContents('42', { requireMatchingCourseView: true }), /verify the requested course/);
+    assert.equal((await client.getCourseContents('42')).title, 'Wrong course');
+  }
+  client.fetchWithAuth = async () => response('id=42&lang=en', 'Verified course');
+  assert.equal((await client.getCourseContents('42', { requireMatchingCourseView: true })).title, 'Verified course');
+});
+
+test('only visible structured headings authorize populated assignment rows', () => {
+  for (const scenario of ['hidden-head', 'divider-before-bare-head', 'headerless']) {
+    const md = run(scenario, ['--course', '42']);
+    assert.match(md, /Task 42 \| March 10 \| Submitted/, scenario);
+    assert.doesNotMatch(md, /Task 77/, scenario);
+    assert.equal(md.split(warning).length - 1, 1, scenario);
+  }
+});
+test('malformed Markdown course selector cannot silently export the catalog or create a file', () => {
+  for (const args of [['--course'], ['--course='], ['--course', '-1'], ['--course=0'], ['--course','42','--course=43'], ['42','--course=43']]) {
+    run('healthy', args, true, true);
+  }
+  assert.match(run('healthy', ['--course=00042']), /Visible deadline/);
+  assert.doesNotMatch(run('healthy', ['42']), /Hidden deadline/);
+});
+
+test('contradictory course body and duplicate assignment rows are not attributed', () => {
+  const body = run('wrong-body-course', ['--course', '42']);
+  assert.doesNotMatch(body, /Visible deadline/);
+  assert.equal(body.split(warning).length - 1, 1);
+  const duplicate = run('conflicting-duplicates', ['--course', '42']);
+  assert.match(duplicate, /Task 42 \| March 10/);
+  assert.doesNotMatch(duplicate, /Task 77/);
+  assert.equal(duplicate.split(warning).length - 1, 1);
+});
+
+test('keeps both confirmed deadlines around a stock section divider', () => {
+  const md = run('stock-divider', ['--course', '42']);
+  assert.match(md, /Task 42 \| March 10/);
+  assert.match(md, /Task 77 \| March 10/);
+  assert.ok(!md.includes(warning));
+});
+
+test('implicitly closed hidden table sections do not swallow verified siblings', () => {
+  const md = run('hidden-body-implicit-end', ['--course', '42']);
+  assert.match(md, /Task 42 \| March 10/);
+  assert.match(md, /Task 78 \| March 10/);
+  assert.doesNotMatch(md, /Task 77/);
 });

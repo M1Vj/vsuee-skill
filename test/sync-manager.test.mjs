@@ -36,6 +36,103 @@ test('SyncManager diff: initial baseline snapshot has no changes', () => {
   assert.match(diff.summary, /Baseline snapshot established/);
 });
 
+test('offline initial scoped JSON limits the baseline inventory', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-scoped-initial-'));
+  const snapshots = path.join(home, '.config', 'vsuee', 'snapshots');
+  const latestPath = path.join(snapshots, 'latest.json');
+  const previousPath = path.join(snapshots, 'previous.json');
+  const latest = {
+    timestamp: '2026-12-06T00:00:00.000Z',
+    courseCount: 4,
+    courses: [
+      { id: 72, fullname: 'Selected', sections: [{ activities: [{ id: 1 }, { id: 2, courseId: 73 }] }] },
+      { id: 73, fullname: 'Other', sections: [{ activities: [{ id: 3, courseId: 72 }] }] },
+      { id: '072', fullname: 'Selected duplicate', sections: [{ activities: [{ id: 4 }] }] },
+      { id: '074', fullname: 'Stored text ID' },
+    ],
+    assignments: [],
+    timeline: [],
+  };
+  const bytes = JSON.stringify(latest);
+  const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+  const client = new URL('../lib/moodle-client.mjs', import.meta.url);
+  const env = { HOME: home, USERPROFILE: home };
+  for (const key of ['PATH', 'Path', 'SystemRoot', 'ComSpec', 'TEMP', 'TMP', 'TMPDIR']) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  const run = (args, expectedStatus = 0) => {
+    const code = [
+      "import assert from 'node:assert/strict';",
+      "import net from 'node:net';",
+      "import { syncBuiltinESMExports } from 'node:module';",
+      'let blockedCalls = 0;',
+      "const deny = () => { blockedCalls++; throw Error('Offline fixture prohibits network/auth'); };",
+      'net.Socket.prototype.connect = deny;',
+      'syncBuiltinESMExports();',
+      'globalThis.fetch = deny;',
+      'const { MoodleClient } = await import(' + JSON.stringify(client.href) + ');',
+      'MoodleClient.prototype.init = deny;',
+      'MoodleClient.prototype.ensureAuthenticated = deny;',
+      'MoodleClient.prototype.fetchWithAuth = deny;',
+      'process.on("exit", () => assert.equal(blockedCalls, 0));',
+      'process.argv = ' + JSON.stringify([process.execPath, fileURLToPath(cli), ...args]) + ';',
+      'await import(' + JSON.stringify(cli.href) + ');',
+    ].join('\n');
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code], {
+      cwd: home, env, encoding: 'utf8', timeout: 10000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null, result.stderr);
+    assert.equal(result.status, expectedStatus, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /Offline fixture prohibits|AssertionError/);
+    return result;
+  };
+  try {
+    await fs.mkdir(snapshots, { recursive: true });
+    await fs.writeFile(latestPath, bytes);
+    const unscoped = JSON.parse(run(['diff', '--json']).stdout);
+    assert.deepEqual(unscoped, new SyncManager().diffSnapshots(null, latest));
+    assert.equal(unscoped.summary, 'Baseline snapshot established with 4 courses and 4 activities.');
+    assert.deepEqual(unscoped.changes.coursesAdded.map(course => course.id), [72, 73, '072', '074']);
+    for (const [name, args, inventory, activities] of [
+      ['selected inventory retains duplicate rows and nested activity counts', ['--course', '72'],
+        [{ id: 72, fullname: 'Selected' }, { id: '072', fullname: 'Selected duplicate' }], 3],
+      ['positional course preserves text ID', ['74'], [{ id: '074', fullname: 'Stored text ID' }], 0],
+      ['absent course returns empty inventory', ['--course', '99'], [], 0],
+    ]) {
+      await t.test(name, () => {
+        const actual = JSON.parse(run(['diff', ...args, '--json']).stdout);
+        assert.deepEqual(actual, {
+          ...unscoped,
+          summary: `Baseline snapshot established with ${inventory.length} courses and ${activities} activities.`,
+          changes: { ...unscoped.changes, coursesAdded: inventory },
+        });
+        assert.equal(actual.isInitial, true);
+        assert.equal(actual.hasChanges, false);
+      });
+    }
+    assert.match(run(['diff', '--course', '72']).stdout, /No comparison was made\.[\s\S]*Moodle was not checked/);
+    const invalid = run(['diff', '--course', 'bogus', '--json'], 1);
+    assert.match(invalid.stdout + invalid.stderr, /Invalid course ID/);
+    assert.deepEqual(await fs.readdir(snapshots), ['latest.json']);
+    assert.equal(await fs.readFile(latestPath, 'utf8'), bytes);
+
+    const previous = { timestamp: '2026-12-05T00:00:00.000Z', courses: [], assignments: [], timeline: [] };
+    const previousBytes = JSON.stringify(previous);
+    await fs.writeFile(previousPath, previousBytes);
+    const compared = JSON.parse(run(['diff', '--course', '72', '--json']).stdout);
+    const expectedComparison = new SyncManager().diffSnapshots(previous, latest, { courseId: 72 });
+    assert.deepEqual(compared, JSON.parse(JSON.stringify(expectedComparison)));
+    assert.equal(compared.isInitial, false);
+    assert.deepEqual(compared.changes.coursesAdded.map(course => course.id), [72]);
+    assert.equal(await fs.readFile(latestPath, 'utf8'), bytes);
+    assert.equal(await fs.readFile(previousPath, 'utf8'), previousBytes);
+    assert.deepEqual((await fs.readdir(snapshots)).sort(), ['latest.json', 'previous.json']);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
 test('SyncManager diff: detects newly added module and unhidden section', () => {
   const sm = new SyncManager();
   const oldSnap = {
@@ -1927,6 +2024,76 @@ test('offline changes report the actual saved window, not an interval ago', () =
   assert.match(savedDiffManager.formatDiffReport(diff, { context: 'diff' }), /Window: since 15m ago/);
 });
 
+test('offline snapshot diffs do not initialize the portal session', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-absence-of-session-'));
+  const snapshots = path.join(home, '.config', 'vsuee', 'snapshots');
+  try {
+    await fs.mkdir(snapshots, { recursive: true });
+    const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+    const client = new URL('../lib/moodle-client.mjs', import.meta.url);
+    const previous = JSON.stringify({
+      timestamp: '2026-12-05T00:00:00.000Z', courses: [], assignments: [], timeline: [],
+    });
+    const latest = JSON.stringify({
+      timestamp: '2026-12-06T00:00:00.000Z', courses: [], assignments: [], timeline: [],
+    });
+    await fs.writeFile(path.join(snapshots, 'previous.json'), previous);
+    await fs.writeFile(path.join(snapshots, 'latest.json'), latest);
+    const env = { HOME: home, USERPROFILE: home };
+    for (const key of ['PATH', 'Path', 'SystemRoot', 'ComSpec', 'TEMP', 'TMP', 'TMPDIR']) {
+      if (process.env[key] !== undefined) env[key] = process.env[key];
+    }
+    for (const [name, command, args, expectedInit] of [
+      ['offline text', 'diff', [], 0],
+      ['offline JSON', 'diff', ['--json'], 0],
+      ['offline when an equals-form flag is not the literal live flag', 'diff', ['--live=false'], 0],
+      ['live diff', 'diff', ['--live'], 1],
+      ['live JSON', 'diff', ['--json', '--live'], 1],
+      ['literal live after double dash remains live', 'diff', ['--', '--live'], 1],
+      ['status retains initialization', 'status', ['--json'], 1],
+    ]) {
+      await t.test(name, async () => {
+        const code = [
+          "import assert from 'node:assert/strict';",
+          "import net from 'node:net';",
+          "import { syncBuiltinESMExports } from 'node:module';",
+          'let requests = 0, initCalls = 0;',
+          "const deny = async () => { requests++; throw Error('Offline fixture prohibits network/auth'); };",
+          'net.Socket.prototype.connect = deny;',
+          'syncBuiltinESMExports();',
+          'globalThis.fetch = deny;',
+          'const { MoodleClient } = await import(' + JSON.stringify(client.href) + ');',
+          "MoodleClient.prototype.init = async () => { initCalls++; throw Error('synthetic init failure'); };",
+          'MoodleClient.prototype.fetchWithAuth = deny;',
+          'MoodleClient.prototype.ensureAuthenticated = deny;',
+          'process.on("exit", () => { assert.equal(requests, 0); assert.equal(initCalls, ' + expectedInit + '); });',
+          'process.argv = ' + JSON.stringify([process.execPath, fileURLToPath(cli), command, ...args]) + ';',
+          'await import(' + JSON.stringify(cli.href) + ');',
+        ].join('\n');
+        const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code], {
+          cwd: home, env, encoding: 'utf8', timeout: 5000,
+        });
+        assert.ifError(result.error);
+        assert.equal(result.signal, null, result.stderr);
+        assert.doesNotMatch(result.stderr, /AssertionError/);
+        if (expectedInit) {
+          assert.equal(result.status, 1, result.stderr);
+          assert.match(result.stderr + result.stdout, /Could not initialize the VSUEE config directory/);
+        } else {
+          assert.equal(result.status, 0, result.stderr + result.stdout);
+          if (args.includes('--json')) assert.equal(JSON.parse(result.stdout).hasChanges, false);
+          else assert.match(result.stdout, /No changes between saved snapshots\.[\s\S]*Moodle was not checked/);
+        }
+        assert.equal(await fs.readFile(path.join(snapshots, 'previous.json'), 'utf8'), previous);
+        assert.equal(await fs.readFile(path.join(snapshots, 'latest.json'), 'utf8'), latest);
+        assert.deepEqual((await fs.readdir(snapshots)).sort(), ['latest.json', 'previous.json']);
+      });
+    }
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
 test('plain CLI diff uses saved wording and keeps JSON shape without a portal request', async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-saved-diff-'));
   try {
@@ -2023,5 +2190,93 @@ test('plain CLI diff uses saved wording and keeps JSON shape without a portal re
     });
   } finally {
     await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+test('offline CLI course coverage limits its no-change claim to captured data', async (t) => {
+  const earlier = '2026-12-05T00:00:00.000Z';
+  const later = '2026-12-06T00:00:00.000Z';
+  const captured = { id: 42, fullname: 'Fictional Records', sections: [] };
+  const selected = { id: 99, fullname: 'Fictional Biology', sections: [] };
+  const snapshot = (timestamp, overrides = {}) => ({
+    timestamp, courses: [captured], assignments: [], timeline: [], ...overrides,
+  });
+  const unchanged = /^No changes between saved snapshots\./;
+  const missing = /^Saved snapshots did not cover course 99\./;
+  const assignment = { id: 44, courseid: '99', name: 'Assignment-only', duedate: '2026-12-10' };
+  const knownEvent = { id: 45, courseid: '99', name: 'Course event', time: 123456 };
+  const generalEvent = { id: 46, name: 'General meeting', time: 123457 };
+  const previous = snapshot(earlier);
+  const latest = snapshot(later);
+  const cases = [
+    ['absent from both', previous, latest, ['--course', '99'], missing],
+    ['covered and unchanged', previous, latest, ['--course', '42'], unchanged],
+    ['added', previous, snapshot(later, { courses: [captured, selected] }), ['--course', '99'], /Fictional Biology/],
+    ['removed', snapshot(earlier, { courses: [captured, selected] }), latest, ['--course', '99'], /Fictional Biology/],
+    ['no prior snapshot', null, latest, ['--course', '99'], /No comparison was made\./],
+    ['covered by assignment', snapshot(earlier, { assignments: [assignment] }), snapshot(later, { assignments: [assignment] }), ['--course', '99'], unchanged],
+    ['covered by course event', snapshot(earlier, { timeline: [knownEvent] }), snapshot(later, { timeline: [knownEvent] }), ['--course', '99'], unchanged],
+    ['general event remains visible', previous, snapshot(later, { timeline: [generalEvent] }), ['--course', '99'], /did not cover course 99\.[\s\S]*General meeting/],
+    ['no course filter', previous, latest, [], unchanged],
+  ];
+  for (const [name, before, after, options, expected] of cases) {
+    await t.test(name, async () => {
+      const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-offline-coverage-'));
+      try {
+        const snapshots = path.join(home, '.config', 'vsuee', 'snapshots');
+        await fs.mkdir(snapshots, { recursive: true });
+        const latestPath = path.join(snapshots, 'latest.json');
+        const previousPath = path.join(snapshots, 'previous.json');
+        await fs.writeFile(latestPath, JSON.stringify(after));
+        if (before) await fs.writeFile(previousPath, JSON.stringify(before));
+        const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+        const client = new URL('../lib/moodle-client.mjs', import.meta.url);
+        const env = { HOME: home, USERPROFILE: home };
+        for (const key of ['PATH', 'Path', 'SystemRoot', 'ComSpec', 'TEMP', 'TMP', 'TMPDIR']) {
+          if (process.env[key] !== undefined) env[key] = process.env[key];
+        }
+        const run = (args) => {
+          const code = [
+            "import assert from 'node:assert/strict';",
+            'let requests = 0;',
+            "const deny = async () => { requests++; throw Error('Fixture forbids portal access'); };",
+            'globalThis.fetch = deny;',
+            'const { MoodleClient } = await import(' + JSON.stringify(client.href) + ');',
+            'MoodleClient.prototype.init = async () => {};',
+            'MoodleClient.prototype.fetchWithAuth = deny;',
+            'MoodleClient.prototype.ensureAuthenticated = deny;',
+            "process.on('beforeExit', () => assert.equal(requests, 0));",
+            'process.argv = ' + JSON.stringify([process.execPath, fileURLToPath(cli), 'diff', ...args]) + ';',
+            'await import(' + JSON.stringify(cli.href) + ');',
+          ].join('\n');
+          const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code], {
+            cwd: home, env, encoding: 'utf8', timeout: 5000,
+          });
+          assert.ifError(result.error);
+          assert.equal(result.status, 0, result.stderr);
+          return result.stdout;
+        };
+        const report = run(options).trim();
+        const json = JSON.parse(run([...options, '--json']));
+        const reference = new SyncManager().diffSnapshots(before, after, { courseId: options[1] });
+        if (name === 'no prior snapshot') {
+          // Scoped offline JSON omits unrelated rows from the initial inventory.
+          reference.summary = 'Baseline snapshot established with 0 courses and 0 activities.';
+          reference.changes.coursesAdded = [];
+        }
+        assert.deepEqual(json, JSON.parse(JSON.stringify(reference)));
+        assert.equal(await fs.readFile(latestPath, 'utf8'), JSON.stringify(after));
+        if (before) assert.equal(await fs.readFile(previousPath, 'utf8'), JSON.stringify(before));
+        else await assert.rejects(fs.access(previousPath), { code: 'ENOENT' });
+        assert.match(report, expected);
+        assert.match(report, /2026-12-06T00:00:00\.000Z/);
+        assert.match(report, /Moodle was not checked\./);
+        if (name !== 'absent from both' && name !== 'general event remains visible') assert.doesNotMatch(report, missing);
+        if (name === 'added') assert.equal(json.changes.coursesAdded[0]?.id, 99);
+        if (name === 'removed') assert.equal(json.changes.coursesRemoved[0]?.id, 99);
+      } finally {
+        await fs.rm(home, { recursive: true, force: true });
+      }
+    });
   }
 });
