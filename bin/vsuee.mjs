@@ -1806,7 +1806,7 @@ async function main() {
         let md = '';
         const mdCell = value => String(value).replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
         if (courseId) {
-          const c = await client.getCourseContents(courseId);
+          const c = await client.getCourseContents(courseId, { requireMatchingCourseView: true });
           md += `# ${c.title} (ID: ${c.id})\n\n`;
           md += `Portal Link: [${c.title}](${c.url})\n\n`;
 
@@ -1857,7 +1857,8 @@ async function main() {
             });
             const seenCourseIds = new Set();
             courses = catalog.filter(course => {
-              const id = String(course?.id ?? '');
+              const value = course?.id;
+              const id = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
               if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)) || seenCourseIds.has(id)) {
                 failed = true;
                 return false;

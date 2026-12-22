@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { MoodleClient } from '../lib/moodle-client.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,9 +15,9 @@ const mock = [
   "globalThis.fetch = async () => { throw Error('Unexpected network'); };",
   "const cases = { '42': { id: 42, fullname: 'Visible Course', viewurl: 'https://example.invalid/course/42' }, '43': { id: 43, fullname: 'Hidden Course', viewurl: 'https://example.invalid/course/43', hidden: true } };",
   'MoodleClient.prototype.init = async function () { this.baseUrl = "https://example.invalid"; };',
-  "const catalogCases = ['catalog-refused', 'catalog-login', 'catalog-authoritative-empty', 'catalog-unknown', 'catalog-invalid-id', 'catalog-fallback-hidden', 'catalog-bad-date', 'catalog-null-record', 'catalog-filter-hidden'];",
+  "const catalogCases = ['catalog-refused', 'catalog-login', 'catalog-authoritative-empty', 'catalog-unknown', 'catalog-invalid-id', 'catalog-fallback-hidden', 'catalog-bad-date', 'catalog-null-record', 'catalog-filter-hidden', 'catalog-primitive'];",
   "if (!catalogCases.includes(process.env.CASE)) MoodleClient.prototype.getCourses = async ({ all } = {}) => all ? Object.values(cases) : [cases[42]];",
-  "MoodleClient.prototype.callAjax = async () => { if (process.env.CASE === 'catalog-authoritative-empty') return { courses: [] }; if (process.env.CASE === 'catalog-invalid-id') return { courses: [{id:42,fullname:'Visible Course'}, {fullname:'Unverified Course'}] }; if (process.env.CASE === 'catalog-bad-date') return { courses: [{id:42,fullname:'Visible Course'}, {id:43,fullname:'Hidden Course',enddate:'bad'}] }; if (process.env.CASE === 'catalog-null-record') return { courses: [{id:42,fullname:'Visible Course'}, null] }; if (process.env.CASE === 'catalog-filter-hidden') return { courses: [{id:42,fullname:'Visible Course'}, {id:43,fullname:'Hidden Course',hidden:true}] }; throw Error('Offline synthetic catalog'); };",
+  "MoodleClient.prototype.callAjax = async () => { if (process.env.CASE === 'catalog-authoritative-empty') return { courses: [] }; if (process.env.CASE === 'catalog-invalid-id') return { courses: [{id:42,fullname:'Visible Course'}, {fullname:'Unverified Course'}] }; if (process.env.CASE === 'catalog-bad-date') return { courses: [{id:42,fullname:'Visible Course'}, {id:43,fullname:'Hidden Course',enddate:'bad'}] }; if (process.env.CASE === 'catalog-null-record') return { courses: [{id:42,fullname:'Visible Course'}, null] }; if (process.env.CASE === 'catalog-filter-hidden') return { courses: [{id:42,fullname:'Visible Course'}, {id:43,fullname:'Hidden Course',hidden:true}] }; if (process.env.CASE === 'catalog-primitive') return { courses: [{id:[42],fullname:'Array ID'}, {id:{toString:null},fullname:'Object ID'}, {id:42,fullname:'Visible Course'}] }; throw Error('Offline synthetic catalog'); };",
   "MoodleClient.prototype.getCourseContents = async id => ({ id, title: cases[id].fullname, url: cases[id].viewurl, sections: [] });",
   'MoodleClient.prototype.fetchWithAuth = async function (value) {',
   '  const url = new URL(value);',
@@ -55,6 +56,7 @@ const mock = [
   "  const table = (columns, rows) => '<table>' + headers(columns) + '<tbody>' + rows + '</tbody></table>';",
   "  const layout = { 'swapped-heading': table(definition, healthy) + table(['Assignments', 'Submission', 'Due date', 'Grade'], row(77, canonicalLink, full)), 'optional-row-end': table(definition, row(77, canonicalLink, full).replace('</tr>', '') + healthy), 'unterminated-link': table(definition, healthy + row(77, canonicalLink, full).replace('</a>', '')), 'missing-link': table(definition, healthy + row(77, '', full)), 'bad-heading-cell': table(definition, healthy + misplaced), 'hidden-merged-cell': table(definition, healthy + row(77, canonicalLink, full.replace('<td>', '<td hidden colspan=\"2\">'))), 'whitespace-important': table(definition, healthy + row(77, canonicalLink, '<td><span style=\"display:none ! important\">Private date</span></td><td>Submitted</td><td>Pending grade</td>')), 'markdown-fields': table(definition, healthy + row(77, canonicalLink, '<td>&nbsp;</td><td>Submitted | review\\n pending</td><td>Pending grade</td>')), 'inline-hidden': table(definition, healthy + row(77, canonicalLink, full).replace('<tr>', '<tr style=\"display: /* comment */ none !important; color: blue\">')) };",
   "  Object.assign(layout, { 'bare-swapped-heading': table(definition, healthy) + table(['Assignments', 'Submission', 'Due date', 'Grade'], row(77, canonicalLink, full)).replace('<thead>', '').replace('</thead>', ''), 'wrong-section-width': table(definition, healthy + row(77, canonicalLink, full).replace('<tr>', '<tr><td>Fake Section</td>')), 'headed-no-links': table(definition, healthy) + table(definition, row(77, '', full)), 'implicit-hidden-cell-end': table(definition, healthy + row(77, canonicalLink, '<td hidden>Private date<td>Submitted</td><td>Pending grade</td>')), 'entity-hidden-break': table(definition, healthy + row(77, canonicalLink, '<td><span aria-hidden=\"&#116;rue\">Private date</span></td><td>Submitted</td><td>Pending grade</td>') + row(78, 'href=\"/mod/assign/view.php?id=78\"', '<td>May 10<br>12:00 PM</td><td>Submitted</td><td>Pending grade</td>')) });",
+  "  Object.assign(layout, { 'prefixed-header': table(definition, healthy) + table(['Assignments', 'Submission', 'Due date', 'Grade'], row(77, canonicalLink, full)).replace('<thead>', '<caption>Assignments</caption><!-- notes -->').replace('</thead>', ''), 'nested-withheld': table(definition, healthy + row(77, canonicalLink, '<td hidden><table>' + row(78, 'href=\"/mod/assign/view.php?id=78\"', '<td>Private date</td><td>Private status</td><td>Private grade</td>') + '</table></td><td>Submitted</td><td>Pending grade</td>')), 'hidden-row-end': table(definition, row(77, canonicalLink, full).replace('<tr>', '<tr hidden>').replace('</tr>', '') + healthy), 'unsafe-assignment-id': table(definition, healthy + row(77, 'href=\"/mod/assign/view.php?id=9007199254740993\"', full)) });",
   "  const extra = list[process.env.CASE];",
   "  const body = layout[process.env.CASE] ?? (extra ? '<table>' + (process.env.CASE === 'nested-hidden' ? '' : healthy) + extra + '</table>' : html);",
   "  const response = new Response(body);",
@@ -283,4 +285,37 @@ test('implicitly closed hidden cell does not swallow subsequent columns or sibli
   assert.match(md, /Task 42 \| March 10 \| Submitted/);
   assert.match(md, /Task 77 \| Unavailable \| Submitted \| Pending grade/);
   assert.doesNotMatch(md, /Private date/);
+});
+
+test('uses prefixed explicit headers and rejects unsafe assignment IDs', () => {
+  for (const scenario of ['prefixed-header', 'unsafe-assignment-id']) {
+    const md = run(scenario, ['--course', '42']);
+    assert.match(md, /Task 42 \| March 10 \| Submitted/);
+    assert.doesNotMatch(md, /Task 77|900719925474099[23]/);
+    assert.equal(md.split(warning).length - 1, 1);
+  }
+});
+test('withheld nested tables and implicitly ended rows cannot leak or swallow siblings', () => {
+  const nested = run('nested-withheld', ['--course', '42']);
+  assert.match(nested, /Task 42 \| March 10 \| Submitted/);
+  assert.match(nested, /Task 77 \| Unavailable \| Submitted/);
+  assert.doesNotMatch(nested, /Task 78|Private/);
+  const hidden = run('hidden-row-end', ['--course', '42']);
+  assert.match(hidden, /Task 42 \| March 10 \| Submitted/);
+  assert.doesNotMatch(hidden, /Task 77/);
+});
+test('rejects nonprimitive catalog IDs before rendering or constructing links', () => {
+  const md = run('catalog-primitive', ['--all']);
+  assert.match(md, /Visible Course \| Visible deadline/);
+  assert.doesNotMatch(md, /Array ID|Object ID/);
+  assert.equal(md.split(warning).length - 1, 1);
+});
+test('strict course-view check cannot label a requested course using a redirect', async () => {
+  const client = new MoodleClient();
+  client.baseUrl = 'https://example.invalid';
+  client.fetchWithAuth = async () => Object.defineProperty(new Response('<h1>Wrong course</h1>'), 'url', {
+    value: 'https://example.invalid/course/view.php?id=99',
+  });
+  await assert.rejects(client.getCourseContents('42', { requireMatchingCourseView: true }), /verify the requested course/);
+  assert.equal((await client.getCourseContents('42')).title, 'Wrong course');
 });
