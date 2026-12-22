@@ -63,6 +63,13 @@ const mock = [
   "  layout['hidden-body-implicit-end'] = table(definition, healthy) + '<table>' + headers(definition) + '<tbody hidden>' + row(77, canonicalLink, full) + '<tbody>' + row(78, 'href=\"/mod/assign/view.php?id=78\"', full) + '</tbody></table>';",
   "  const row78 = row(78, 'href=\"/mod/assign/view.php?id=78\"', full);",
   "  Object.assign(layout, { 'multi-heading': table(definition, healthy) + table(definition, row(77, canonicalLink, full)).replace('</thead>', '<tr><td>Alternate submission column</td></tr></thead>'), 'mixed-heading': table(definition, healthy) + table(definition, row(77, canonicalLink, full)).replace('</th><th>Due date', '</th><td>Alternate column</td><th>Due date'), 'nested-unverified': table(definition, healthy + '<tr><td colspan=\"4\"><table>' + row(77, canonicalLink, full) + '</table></td></tr>' + row78), 'missing-cell-end': table(definition, healthy + row(77, canonicalLink, full.replace('</td><td>Submitted', '<td>Submitted') + '<td>Unrelated</td>') + row78), 'implicit-hidden-header': table(definition, healthy) + table(definition, row(77, canonicalLink, full)).replace('<th>Grade</th>', '<th hidden>Grade') + table(definition, row78), 'relative-unsupported': table(definition, healthy) + table(['Assignments', 'Submission', 'Due date', 'Grade'], row(77, 'href=\"view.php?id=77\"', full)) });",
+  "  const bodyHeading = '<tr><th>Assignments</th><th>Submission</th><th>Due date</th><th>Grade</th></tr>';",
+  "  const wrong = row(77, canonicalLink, '<td>Submitted</td><td>April 4</td><td>Pending grade</td>');",
+  "  layout['body-heading'] = table(definition, healthy + bodyHeading + wrong) + table(definition, row78);",
+  "  layout['content-not-blank'] = table(definition, healthy + row(77, canonicalLink, '<td><img alt=\"Private label\" src=\"date.png\"></td><td><input value=\"Private value\"></td><td><time datetime=\"2027-04-10\"></time></td>'));",
+  "  layout['cross-course-module'] = table(definition, id === '43' ? healthy + row(43, 'href=\"/mod/assign/view.php?id=43\"', full) : healthy);",
+  "  layout['unrelated-link'] = table(definition, healthy) + '<table><tr><td><a href=\"/mod/forum/view.php?id=90\">Forum</a></td></tr></table>';",
+  "  layout['explicit-cross-headers'] = table(definition, healthy + row(77, canonicalLink, '<td headers=\"submission\">Submitted</td><td headers=\"duedate\">April 4</td><td>Pending grade</td>'));",
   "  const extra = list[process.env.CASE];",
   "  const body = layout[process.env.CASE] ?? (extra ? table(definition, (process.env.CASE === 'nested-hidden' ? '' : healthy) + extra) : table(id === '43' ? ['Week', ...definition] : definition, dataRows));",
   "  const authenticated = process.env.CASE === 'encoded-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-&#57;&#57;\">' + body + '</body>' : process.env.CASE === 'wrong-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-99\">' + body + '</body>' : body;",
@@ -396,4 +403,35 @@ test('an encoded conflicting course body is still rejected', () => {
   const md = run('encoded-body-course', ['--course', '42']);
   assert.doesNotMatch(md, /Visible deadline/);
   assert.equal(md.split(warning).length - 1, 1);
+});
+
+test('contradictory body headings do not reassign deadlines', () => {
+  const md = run('body-heading', ['--course', '42']);
+  assert.match(md, /Task 42 \| March 10/);
+  assert.match(md, /Task 78 \| March 10/);
+  assert.doesNotMatch(md, /Task 77|April 4/);
+  assert.equal(md.split(warning).length - 1, 1);
+});
+test('nontext deadline controls are unavailable, not confirmed blanks', () => {
+  const md = run('content-not-blank', ['--course', '42']);
+  assert.match(md, /Task 42 \| March 10/);
+  assert.match(md, /Task 77 \| Unavailable \| Unavailable \| Unavailable/);
+  assert.doesNotMatch(md, /Private|2027-04-10|No due date/);
+  assert.equal(md.split(warning).length - 1, 1);
+});
+test('conflicting module IDs cannot be attributed to multiple catalog courses', () => {
+  const md = run('cross-course-module', ['--all']);
+  assert.match(md, /Hidden Course \| Task 43/);
+  assert.doesNotMatch(md, /Task 42/);
+  assert.equal(md.split(warning).length - 1, 1);
+});
+
+test('unrelated navigation does not warn, but crossed explicit header references do', () => {
+  const nav = run('unrelated-link', ['--course', '42']);
+  assert.match(nav, /Task 42 \| March 10/);
+  assert.ok(!nav.includes(warning));
+  const cross = run('explicit-cross-headers', ['--course', '42']);
+  assert.match(cross, /Task 42 \| March 10/);
+  assert.doesNotMatch(cross, /Task 77|April 4/);
+  assert.equal(cross.split(warning).length - 1, 1);
 });

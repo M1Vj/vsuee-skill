@@ -1929,12 +1929,20 @@ async function main() {
                 failed = true;
               }
             }
+            const seenModules = new Set();
+            const duplicateModules = new Set();
+            for (const row of assigns) {
+              if (seenModules.has(row.id)) duplicateModules.add(row.id);
+              else seenModules.add(row.id);
+            }
+            if (duplicateModules.size) failed = true;
+            const verified = assigns.filter(row => !duplicateModules.has(row.id));
             if (failed) md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
-            if (assigns && assigns.length > 0) {
-              md += `## Upcoming Deadlines & Action Items (${assigns.length})\n\n`;
+            if (verified.length > 0) {
+              md += `## Upcoming Deadlines & Action Items (${verified.length})\n\n`;
               md += `| Course | Assignment | Due Date | Status | Grade | Link |\n`;
               md += `|---|---|---|---|---|---|\n`;
-              for (const a of assigns) {
+              for (const a of verified) {
                 const cName = a.coursename || (a.courseid ? `Course ${a.courseid}` : 'General');
                 const link = a.link ? `[View Assignment](${a.link})` : 'N/A';
                 md += `| ${mdCell(cName)} | ${mdCell(a.name || 'Untitled')} | ${mdCell(a.duedate || 'No due date')} | ${mdCell(a.submissionStatus || 'Pending')} | ${mdCell(a.grade || 'No grade')} | ${link} |\n`;
