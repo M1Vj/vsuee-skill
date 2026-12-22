@@ -1681,7 +1681,10 @@ async function main() {
         const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
 
         if (isJson) {
-          console.log(JSON.stringify(diffResult, null, 2));
+          const output = !live && courseId && diffResult.isInitial
+            ? sm.scopeInitialSavedCourseDiff(diffResult, newSnapshot, courseId)
+            : diffResult;
+          console.log(JSON.stringify(output, null, 2));
         } else {
           console.log(sm.formatDiffReport(diffResult, {
             context: 'diff',

@@ -36,6 +36,103 @@ test('SyncManager diff: initial baseline snapshot has no changes', () => {
   assert.match(diff.summary, /Baseline snapshot established/);
 });
 
+test('offline initial scoped JSON limits the baseline inventory', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-scoped-initial-'));
+  const snapshots = path.join(home, '.config', 'vsuee', 'snapshots');
+  const latestPath = path.join(snapshots, 'latest.json');
+  const previousPath = path.join(snapshots, 'previous.json');
+  const latest = {
+    timestamp: '2026-12-06T00:00:00.000Z',
+    courseCount: 4,
+    courses: [
+      { id: 72, fullname: 'Selected', sections: [{ activities: [{ id: 1 }, { id: 2, courseId: 73 }] }] },
+      { id: 73, fullname: 'Other', sections: [{ activities: [{ id: 3, courseId: 72 }] }] },
+      { id: '072', fullname: 'Selected duplicate', sections: [{ activities: [{ id: 4 }] }] },
+      { id: '074', fullname: 'Stored text ID' },
+    ],
+    assignments: [],
+    timeline: [],
+  };
+  const bytes = JSON.stringify(latest);
+  const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+  const client = new URL('../lib/moodle-client.mjs', import.meta.url);
+  const env = { HOME: home, USERPROFILE: home };
+  for (const key of ['PATH', 'Path', 'SystemRoot', 'ComSpec', 'TEMP', 'TMP', 'TMPDIR']) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  const run = (args, expectedStatus = 0) => {
+    const code = [
+      "import assert from 'node:assert/strict';",
+      "import net from 'node:net';",
+      "import { syncBuiltinESMExports } from 'node:module';",
+      'let blockedCalls = 0;',
+      "const deny = () => { blockedCalls++; throw Error('Offline fixture prohibits network/auth'); };",
+      'net.Socket.prototype.connect = deny;',
+      'syncBuiltinESMExports();',
+      'globalThis.fetch = deny;',
+      'const { MoodleClient } = await import(' + JSON.stringify(client.href) + ');',
+      'MoodleClient.prototype.init = deny;',
+      'MoodleClient.prototype.ensureAuthenticated = deny;',
+      'MoodleClient.prototype.fetchWithAuth = deny;',
+      'process.on("exit", () => assert.equal(blockedCalls, 0));',
+      'process.argv = ' + JSON.stringify([process.execPath, fileURLToPath(cli), ...args]) + ';',
+      'await import(' + JSON.stringify(cli.href) + ');',
+    ].join('\n');
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code], {
+      cwd: home, env, encoding: 'utf8', timeout: 10000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null, result.stderr);
+    assert.equal(result.status, expectedStatus, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /Offline fixture prohibits|AssertionError/);
+    return result;
+  };
+  try {
+    await fs.mkdir(snapshots, { recursive: true });
+    await fs.writeFile(latestPath, bytes);
+    const unscoped = JSON.parse(run(['diff', '--json']).stdout);
+    assert.deepEqual(unscoped, new SyncManager().diffSnapshots(null, latest));
+    assert.equal(unscoped.summary, 'Baseline snapshot established with 4 courses and 4 activities.');
+    assert.deepEqual(unscoped.changes.coursesAdded.map(course => course.id), [72, 73, '072', '074']);
+    for (const [name, args, inventory, activities] of [
+      ['selected inventory retains duplicate rows and nested activity counts', ['--course', '72'],
+        [{ id: 72, fullname: 'Selected' }, { id: '072', fullname: 'Selected duplicate' }], 3],
+      ['positional course preserves text ID', ['74'], [{ id: '074', fullname: 'Stored text ID' }], 0],
+      ['absent course returns empty inventory', ['--course', '99'], [], 0],
+    ]) {
+      await t.test(name, () => {
+        const actual = JSON.parse(run(['diff', ...args, '--json']).stdout);
+        assert.deepEqual(actual, {
+          ...unscoped,
+          summary: `Baseline snapshot established with ${inventory.length} courses and ${activities} activities.`,
+          changes: { ...unscoped.changes, coursesAdded: inventory },
+        });
+        assert.equal(actual.isInitial, true);
+        assert.equal(actual.hasChanges, false);
+      });
+    }
+    assert.match(run(['diff', '--course', '72']).stdout, /No comparison was made\.[\s\S]*Moodle was not checked/);
+    const invalid = run(['diff', '--course', 'bogus', '--json'], 1);
+    assert.match(invalid.stdout + invalid.stderr, /Invalid course ID/);
+    assert.deepEqual(await fs.readdir(snapshots), ['latest.json']);
+    assert.equal(await fs.readFile(latestPath, 'utf8'), bytes);
+
+    const previous = { timestamp: '2026-12-05T00:00:00.000Z', courses: [], assignments: [], timeline: [] };
+    const previousBytes = JSON.stringify(previous);
+    await fs.writeFile(previousPath, previousBytes);
+    const compared = JSON.parse(run(['diff', '--course', '72', '--json']).stdout);
+    const expectedComparison = new SyncManager().diffSnapshots(previous, latest, { courseId: 72 });
+    assert.deepEqual(compared, JSON.parse(JSON.stringify(expectedComparison)));
+    assert.equal(compared.isInitial, false);
+    assert.deepEqual(compared.changes.coursesAdded.map(course => course.id), [72]);
+    assert.equal(await fs.readFile(latestPath, 'utf8'), bytes);
+    assert.equal(await fs.readFile(previousPath, 'utf8'), previousBytes);
+    assert.deepEqual((await fs.readdir(snapshots)).sort(), ['latest.json', 'previous.json']);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
 test('SyncManager diff: detects newly added module and unhidden section', () => {
   const sm = new SyncManager();
   const oldSnap = {
@@ -2162,6 +2259,11 @@ test('offline CLI course coverage limits its no-change claim to captured data', 
         const report = run(options).trim();
         const json = JSON.parse(run([...options, '--json']));
         const reference = new SyncManager().diffSnapshots(before, after, { courseId: options[1] });
+        if (name === 'no prior snapshot') {
+          // Scoped offline JSON omits unrelated rows from the initial inventory.
+          reference.summary = 'Baseline snapshot established with 0 courses and 0 activities.';
+          reference.changes.coursesAdded = [];
+        }
         assert.deepEqual(json, JSON.parse(JSON.stringify(reference)));
         assert.equal(await fs.readFile(latestPath, 'utf8'), JSON.stringify(after));
         if (before) assert.equal(await fs.readFile(previousPath, 'utf8'), JSON.stringify(before));
