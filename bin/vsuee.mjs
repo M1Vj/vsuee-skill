@@ -1809,9 +1809,11 @@ async function main() {
           md += `# ${c.title} (ID: ${c.id})\n\n`;
           md += `Portal Link: [${c.title}](${c.url})\n\n`;
 
+          let failed = false;
           try {
             const assigns = await client.getAssignments(courseId, {
               strict: true, alignListingColumns: true, requireRecognizedEmpty: true,
+              onIncomplete: () => { failed = true; },
             });
             if (assigns && assigns.length > 0) {
               md += `## Assignments & Deadlines (${assigns.length})\n\n`;
@@ -1824,8 +1826,9 @@ async function main() {
               md += '\n';
             }
           } catch {
-            md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
+            failed = true;
           }
+          if (failed) md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
 
           for (const s of c.sections) {
             md += `## Section ${s.number}: ${s.name}${s.hidden ? ' *(Hidden)*' : ''}\n\n`;
@@ -1844,16 +1847,23 @@ async function main() {
             md += '\n';
           }
         } else {
-          const courses = await client.getCourses({ all });
-          md += `# Enrolled Courses Catalog (${courses.length} courses)\n\n`;
+          let courses = [];
+          let failed = false;
+          try {
+            courses = await client.getCourses({ all, strict: true, requireVerifiedEmpty: true });
+            md += `# Enrolled Courses Catalog (${courses.length} courses)\n\n`;
+          } catch {
+            failed = true;
+            md += "# Enrolled Courses Catalog (course list unavailable)\n\n";
+          }
 
           try {
             const assigns = [];
-            let failed = false;
             for (const course of courses) {
               try {
                 const rows = await client.getAssignments(course.id, {
                   strict: true, alignListingColumns: true, requireRecognizedEmpty: true,
+                  onIncomplete: () => { failed = true; },
                 });
                 assigns.push(...rows.map(row => ({ ...row, coursename: course.fullname })));
               } catch {
