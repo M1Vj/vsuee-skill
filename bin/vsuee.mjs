@@ -366,8 +366,9 @@ async function main() {
 
   try {
     if (sessionClearIntent && !clearSession) throw new Error('Usage: vsuee session clear [--json]');
-    // Local clearing does not need to load credentials or create the config directory.
-    if (!clearSession) {
+    // Local clearing and offline snapshot comparisons do not need session state.
+    const liveDiff = command === 'diff' && args.includes('--live');
+    if (!clearSession && (command !== 'diff' || liveDiff)) {
       try {
         await client.init();
       } catch (err) {
@@ -1658,7 +1659,7 @@ async function main() {
 
       case 'diff': {
         const sm = new SyncManager();
-        const live = args.includes('--live');
+        const live = liveDiff;
         const all = args.includes('--all') || args.includes('-a');
         const courseId = getArg('--course') || getPositionalArg(1);
 
