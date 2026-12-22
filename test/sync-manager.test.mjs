@@ -1927,6 +1927,76 @@ test('offline changes report the actual saved window, not an interval ago', () =
   assert.match(savedDiffManager.formatDiffReport(diff, { context: 'diff' }), /Window: since 15m ago/);
 });
 
+test('offline snapshot diffs do not initialize the portal session', async (t) => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-absence-of-session-'));
+  const snapshots = path.join(home, '.config', 'vsuee', 'snapshots');
+  try {
+    await fs.mkdir(snapshots, { recursive: true });
+    const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+    const client = new URL('../lib/moodle-client.mjs', import.meta.url);
+    const previous = JSON.stringify({
+      timestamp: '2026-12-05T00:00:00.000Z', courses: [], assignments: [], timeline: [],
+    });
+    const latest = JSON.stringify({
+      timestamp: '2026-12-06T00:00:00.000Z', courses: [], assignments: [], timeline: [],
+    });
+    await fs.writeFile(path.join(snapshots, 'previous.json'), previous);
+    await fs.writeFile(path.join(snapshots, 'latest.json'), latest);
+    const env = { HOME: home, USERPROFILE: home };
+    for (const key of ['PATH', 'Path', 'SystemRoot', 'ComSpec', 'TEMP', 'TMP', 'TMPDIR']) {
+      if (process.env[key] !== undefined) env[key] = process.env[key];
+    }
+    for (const [name, command, args, expectedInit] of [
+      ['offline text', 'diff', [], 0],
+      ['offline JSON', 'diff', ['--json'], 0],
+      ['offline when an equals-form flag is not the literal live flag', 'diff', ['--live=false'], 0],
+      ['live diff', 'diff', ['--live'], 1],
+      ['live JSON', 'diff', ['--json', '--live'], 1],
+      ['literal live after double dash remains live', 'diff', ['--', '--live'], 1],
+      ['status retains initialization', 'status', ['--json'], 1],
+    ]) {
+      await t.test(name, async () => {
+        const code = [
+          "import assert from 'node:assert/strict';",
+          "import net from 'node:net';",
+          "import { syncBuiltinESMExports } from 'node:module';",
+          'let requests = 0, initCalls = 0;',
+          "const deny = async () => { requests++; throw Error('Offline fixture prohibits network/auth'); };",
+          'net.Socket.prototype.connect = deny;',
+          'syncBuiltinESMExports();',
+          'globalThis.fetch = deny;',
+          'const { MoodleClient } = await import(' + JSON.stringify(client.href) + ');',
+          "MoodleClient.prototype.init = async () => { initCalls++; throw Error('synthetic init failure'); };",
+          'MoodleClient.prototype.fetchWithAuth = deny;',
+          'MoodleClient.prototype.ensureAuthenticated = deny;',
+          'process.on("exit", () => { assert.equal(requests, 0); assert.equal(initCalls, ' + expectedInit + '); });',
+          'process.argv = ' + JSON.stringify([process.execPath, fileURLToPath(cli), command, ...args]) + ';',
+          'await import(' + JSON.stringify(cli.href) + ');',
+        ].join('\n');
+        const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code], {
+          cwd: home, env, encoding: 'utf8', timeout: 5000,
+        });
+        assert.ifError(result.error);
+        assert.equal(result.signal, null, result.stderr);
+        assert.doesNotMatch(result.stderr, /AssertionError/);
+        if (expectedInit) {
+          assert.equal(result.status, 1, result.stderr);
+          assert.match(result.stderr + result.stdout, /Could not initialize the VSUEE config directory/);
+        } else {
+          assert.equal(result.status, 0, result.stderr + result.stdout);
+          if (args.includes('--json')) assert.equal(JSON.parse(result.stdout).hasChanges, false);
+          else assert.match(result.stdout, /No changes between saved snapshots\.[\s\S]*Moodle was not checked/);
+        }
+        assert.equal(await fs.readFile(path.join(snapshots, 'previous.json'), 'utf8'), previous);
+        assert.equal(await fs.readFile(path.join(snapshots, 'latest.json'), 'utf8'), latest);
+        assert.deepEqual((await fs.readdir(snapshots)).sort(), ['latest.json', 'previous.json']);
+      });
+    }
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
 test('plain CLI diff uses saved wording and keeps JSON shape without a portal request', async (t) => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-saved-diff-'));
   try {
