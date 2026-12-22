@@ -1810,7 +1810,9 @@ async function main() {
           md += `Portal Link: [${c.title}](${c.url})\n\n`;
 
           try {
-            const assigns = await client.getAssignments(courseId, { strict: true, alignListingColumns: true });
+            const assigns = await client.getAssignments(courseId, {
+              strict: true, alignListingColumns: true, requireRecognizedEmpty: true,
+            });
             if (assigns && assigns.length > 0) {
               md += `## Assignments & Deadlines (${assigns.length})\n\n`;
               md += `| ID | Assignment | Due Date | Status | Grade | Link |\n`;
@@ -1850,7 +1852,9 @@ async function main() {
             let failed = false;
             for (const course of courses) {
               try {
-                const rows = await client.getAssignments(course.id, { strict: true, alignListingColumns: true });
+                const rows = await client.getAssignments(course.id, {
+                  strict: true, alignListingColumns: true, requireRecognizedEmpty: true,
+                });
                 assigns.push(...rows.map(row => ({ ...row, coursename: course.fullname })));
               } catch {
                 failed = true;

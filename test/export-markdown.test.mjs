@@ -23,11 +23,28 @@ const mock = [
   "  if (!cases[id]) throw Error('Unexpected fixture course');",
   "  if ((process.env.CASE === 'partial' && id === '43') || process.env.CASE === 'refusal') return new Response('Synthetic refusal', { status: 503 });",
   "  if (process.env.CASE === 'logged-out') return new Response('<form><input name=\"logintoken\"></form>');",
-  "  if (process.env.CASE === 'empty') return new Response('<table></table>');",
+  "  const phrase = 'There are no Assignments in this course';",
+  "  const notice = '<div class=\"alert alert-danger alert-dismissible\" role=\"alert\">' + phrase + '<button type=\"button\" class=\"btn-close\" data-dismiss=\"alert\"><span aria-hidden=\"true\">&times;</span><span class=\"sr-only\">Dismiss</span></button></div>';",
+  "  const index = content => '<body id=\"page-mod-assign-index\">' + content + '</body>';",
+  "  const inertRow = '<tr><td><a href=\"/mod/assign/view.php?id=99\">Invisible deadline</a></td><td>Never</td></tr>';",
+  "  const pages = { empty: index(notice), unknown: '<body>Unexpected format</body>', generic: index('<table></table>'), 'wrong-page': '<body data-id=\"page-mod-assign-index\" id=\"different-page\">' + notice + '</body>', script: index('<script>' + notice + '</script>'), comment: index('<!-- ' + notice + ' -->'), template: index('<template>' + notice + '</template>'), 'global-phrase': index('<h3>' + phrase + '</h3>'), 'wrong-route': index(notice), 'wrong-origin': index(notice) };",
+  "  Object.assign(pages, { 'comment-row': index('<table><!--' + inertRow + '--></table>'), 'template-row': index('<template><table>' + inertRow + '</table></template>'), 'hidden-row': index('<table>' + inertRow.replace('<tr>', '<tr hidden=\"false\">') + '</table>'), 'hidden-ancestor': index('<div aria-hidden=\"true\"><div>' + notice + '</div></div>'), 'hidden-notice': index(notice.replace('<div ', '<div hidden ')) });",
+  "  const emptyTable = (section = '') => '<table class=\"generaltable\"><thead><tr>' + (section ? '<th scope=\"col\">' + section + '</th>' : '') + ['Assignments', 'Due date', 'Submission', 'Grade'].map((h, i) => '<th class=\"header c' + i + '\" style=\"text-align:left;\" scope=\"col\">' + h + '</th>').join('\\n') + '</tr></thead><tbody class=\"empty\"><tr><td colspan=\"' + (section ? 5 : 4) + '\"></td></tr></tbody></table>';",
+  "  const stock = emptyTable();",
+  "  Object.assign(pages, { 'stock-empty-table': index(stock + '<table><tr><td>Other table</td></tr></table>'), 'stock-empty-section-table': index(emptyTable('Week')), 'table-wrong-heading': index(stock.replace('Submission', 'Status')), 'table-wrong-order': index(stock.replace('Due date', 'TEMP').replace('Submission', 'Due date').replace('TEMP', 'Submission')), 'table-wrong-colspan': index(emptyTable('Week').replace('colspan=\"5\"', 'colspan=\"4\"')), 'table-nonempty-cell': index(stock.replace('</td>', 'Unexpected data</td>')), 'table-extra-row': index(stock.replace('</tbody>', '<tr><td>Unexpected data</td></tr></tbody>')), 'table-hidden-ancestor': index('<div hidden>' + stock + '</div>'), 'table-wrong-class': index(stock.replace('generaltable', 'nongeneraltable')), 'table-missing-empty-class': index(stock.replace(' class=\"empty\"', '')), 'table-duplicate': index(stock + stock), 'table-wrong-origin': index(stock), 'table-wrong-course': index(stock) });",
+  "  const page = process.env.CASE === 'partial-format' && id === '43' ? pages.unknown : pages[process.env.CASE];",
+  "  if (page) { const response = new Response(page); const responseUrl = ['wrong-route', 'table-wrong-course'].includes(process.env.CASE) ? new URL('?id=999', url).href : ['wrong-origin', 'table-wrong-origin'].includes(process.env.CASE) ? 'https://other.invalid' + url.pathname + url.search : url.href; Object.defineProperty(response, 'url', { value: responseUrl }); return response; }",
   "  const section = id === '43' ? '<td>Section X</td>' : '';",
   "  const name = id === '43' ? 'Hidden deadline' : 'Visible deadline';",
   "  const due = id === '43' ? '20 February 2027' : '7 February 2027';",
-  "  return new Response('<table><tr>' + section + '<td><a href=\"/mod/assign/view.php?id=' + id + '\">' + name + '</a></td><td>' + due + '</td><td>Not submitted</td><td>No grade</td></tr></table>');",
+  "  const inertRows = process.env.CASE === 'mixed-inert' ? '<!--' + inertRow + '--><template><script>\"</template>\";</script><template>' + inertRow + '</template></template><div hidden><template>' + inertRow + '</template></div>' + inertRow.replace('<tr>', '<tr aria-hidden=\"true\">') : '';",
+  "  const sampleTitle = process.env.CASE === 'quoted-examples' ? ' title=\"Displayed text: <script> and <!--\"' : '';",
+  "  const hideDue = process.env.CASE === 'hidden-due-cell';",
+  "  const html = '<table>' + inertRows + '<tr>' + section + '<td><a' + sampleTitle + ' href=\"/mod/assign/view.php?id=' + id + '\">' + name + '</a></td><td' + (hideDue ? ' hidden' : '') + '>' + due + '</td><td>Not submitted</td><td>' + (hideDue ? 'Pending grade' : 'No grade') + '</td></tr></table>';",
+  "  const response = new Response(html);",
+  "  const responseUrl = process.env.CASE === 'populated-wrong-course' ? new URL('?id=999', url).href : process.env.CASE === 'populated-wrong-origin' ? 'https://other.invalid' + url.pathname + url.search : url.href;",
+  "  Object.defineProperty(response, 'url', { value: responseUrl });",
+  "  return response;",
   '};',
   'process.argv[1] = ' + JSON.stringify(cli) + ';',
   'await import(' + JSON.stringify(pathToFileURL(cli).href) + ');'
@@ -85,6 +102,66 @@ test('refused and signed-out assignment reads give a notice in a scoped export',
     assert.ok(md.includes(warning));
     assert.doesNotMatch(md, /Visible deadline/);
   }
+});
+test('unrecognized successful response produces the sanitized notice', () => {
+  for (const mode of ['unknown', 'generic', 'wrong-page', 'script', 'comment', 'template', 'global-phrase', 'wrong-route', 'wrong-origin']) {
+    const md = run(mode, ['--course', '42']);
+    assert.match(md, /Visible Course/);
+    assert.equal(md.split(warning).length - 1, 1, mode);
+    assert.doesNotMatch(md, /Unexpected format|There are no Assignments in this course|Unable to verify/);
+  }
+});
+test('unrecognized catalog course preserves a successful deadline', () => {
+  const md = run('partial-format', ['--all']);
+  assert.match(md, /Visible deadline \| 7 February 2027/);
+  assert.doesNotMatch(md, /Hidden deadline|Unexpected format/);
+  assert.equal(md.split(warning).length - 1, 1);
+});
+test('export does not infer completeness from hidden notices or inert rows', () => {
+  for (const mode of ['comment-row', 'template-row', 'hidden-row', 'hidden-ancestor', 'hidden-notice']) {
+    const md = run(mode, ['--course', '42']);
+    assert.equal(md.split(warning).length - 1, 1, mode);
+    assert.doesNotMatch(md, /Invisible deadline|There are no Assignments/);
+  }
+  const md = run('mixed-inert', ['--course', '42']);
+  assert.match(md, /Visible deadline \| 7 February 2027/);
+  assert.doesNotMatch(md, /Invisible deadline/);
+  assert.ok(!md.includes(warning));
+});
+test('recognizes the stock empty assignment index table with and without a section heading', () => {
+  for (const mode of ['stock-empty-table', 'stock-empty-section-table']) {
+    const md = run(mode, ['--course', '42']);
+    assert.match(md, /Visible Course/);
+    assert.doesNotMatch(md, /Assignments & Deadlines|Visible deadline/);
+    assert.ok(!md.includes(warning), mode);
+  }
+});
+test('does not confirm empty from an inexact assignment index table', () => {
+  for (const mode of ['table-wrong-heading', 'table-wrong-order', 'table-wrong-colspan', 'table-nonempty-cell',
+    'table-extra-row', 'table-hidden-ancestor', 'table-wrong-class', 'table-missing-empty-class',
+    'table-duplicate', 'table-wrong-origin', 'table-wrong-course']) {
+    const md = run(mode, ['--course', '42']);
+    assert.equal(md.split(warning).length - 1, 1, mode);
+    assert.doesNotMatch(md, /Unexpected data|Assignments & Deadlines/);
+  }
+});
+test('checks the final URL before attributing populated assignment rows', () => {
+  for (const mode of ['populated-wrong-course', 'populated-wrong-origin']) {
+    const md = run(mode, ['--course', '42']);
+    assert.equal(md.split(warning).length - 1, 1, mode);
+    assert.doesNotMatch(md, /Visible deadline|other\.invalid|Unable to verify/);
+  }
+});
+test('quoted example markup does not hide the visible assignment row', () => {
+  const md = run('quoted-examples', ['--course', '42']);
+  assert.match(md, /Visible deadline \| 7 February 2027/);
+  assert.ok(!md.includes(warning));
+});
+test('keeps status and grade aligned when the due cell is hidden', () => {
+  const md = run('hidden-due-cell', ['--course', '42']);
+  assert.match(md, /Visible deadline \| Unavailable \| Not submitted \| Pending grade/);
+  assert.doesNotMatch(md, /7 February 2027/);
+  assert.ok(!md.includes(warning));
 });
 test('confirmed empty read does not show an incomplete notice', () => {
   const md = run('empty', ['--all'], true);
