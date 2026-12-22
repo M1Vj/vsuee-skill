@@ -1695,7 +1695,20 @@ async function main() {
         const sm = new SyncManager();
         const live = liveDiff;
         const all = args.includes('--all') || args.includes('-a');
-        const courseId = getArg('--course') || getPositionalArg(1);
+        const courseOption = getArg('--course');
+        if (!live && isJson) {
+          // A missing value must not fall back to a positional ID or all saved courses.
+          const flags = args.filter(arg => arg === '--course' || arg.startsWith('--course='));
+          if (flags.length > 1) throw new Error('Invalid course ID. Specify --course at most once.');
+          if (flags.length) {
+            const raw = courseOption?.trim() ?? '';
+            const id = Number(raw);
+            if (!/^\d+$/.test(raw) || !Number.isSafeInteger(id) || id <= 0) {
+              throw new Error('Invalid course ID. Expected a positive integer for --course.');
+            }
+          }
+        }
+        const courseId = courseOption || getPositionalArg(1);
 
         let oldSnapshot;
         let newSnapshot;
@@ -1918,11 +1931,13 @@ async function main() {
 
           try {
             const assigns = [];
+            const ambiguousModules = new Set();
             for (const course of courses) {
               try {
                 const rows = await client.getAssignments(course.id, {
                   strict: true, alignListingColumns: true, requireRecognizedEmpty: true,
                   onIncomplete: () => { failed = true; },
+                  onAmbiguousAssignment: id => { ambiguousModules.add(id); },
                 });
                 assigns.push(...rows.map(row => ({ ...row, coursename: course.fullname })));
               } catch {
@@ -1930,7 +1945,7 @@ async function main() {
               }
             }
             const seenModules = new Set();
-            const duplicateModules = new Set();
+            const duplicateModules = new Set(ambiguousModules);
             for (const row of assigns) {
               if (seenModules.has(row.id)) duplicateModules.add(row.id);
               else seenModules.add(row.id);

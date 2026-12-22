@@ -66,13 +66,18 @@ const mock = [
   "  const bodyHeading = '<tr><th>Assignments</th><th>Submission</th><th>Due date</th><th>Grade</th></tr>';",
   "  const wrong = row(77, canonicalLink, '<td>Submitted</td><td>April 4</td><td>Pending grade</td>');",
   "  layout['body-heading'] = table(definition, healthy + bodyHeading + wrong) + table(definition, row78);",
+  "  layout['semantic-body-heading'] = table(definition, healthy + bodyHeading.replaceAll('<th>', '<td role=\"columnheader\">').replaceAll('</th>', '</td>') + wrong) + table(definition, row78);",
   "  layout['content-not-blank'] = table(definition, healthy + row(77, canonicalLink, '<td><img alt=\"Private label\" src=\"date.png\"></td><td><input value=\"Private value\"></td><td><time datetime=\"2027-04-10\"></time></td>'));",
   "  layout['cross-course-module'] = table(definition, id === '43' ? healthy + row(43, 'href=\"/mod/assign/view.php?id=43\"', full) : healthy);",
   "  layout['unrelated-link'] = table(definition, healthy) + '<table><tr><td><a href=\"/mod/forum/view.php?id=90\">Forum</a></td></tr></table>';",
   "  layout['explicit-cross-headers'] = table(definition, healthy + row(77, canonicalLink, '<td headers=\"submission\">Submitted</td><td headers=\"duedate\">April 4</td><td>Pending grade</td>'));",
+  "  layout['textarea-date'] = table(definition, healthy + row(77, canonicalLink, '<td><textarea readonly>Private date</textarea></td><td>Submitted</td><td>Pending</td>') + row(78, 'href=\"/mod/assign/view.php?id=78\"', '<td><textarea hidden>Private hidden date</textarea></td><td>Submitted</td><td>Pending</td>'));",
+  "  layout['ambiguous-across-courses'] = table(definition, id === '43' ? healthy + row(43, 'href=\"/mod/assign/view.php?id=43\"', full) : healthy + row(42, 'href=\"/mod/assign/view.php?id=42\"', full.replace('March 10','April 19')) + row78);",
+  "  layout['semantic-date-controls'] = table(definition, healthy + row(77, canonicalLink, '<td><iframe src=\"about:blank\"></iframe></td><td><embed src=\"example.invalid\"></td><td><i role=\"img\" aria-label=\"Private label\"></i></td>'));",
+  "  layout['control-descendants'] = table(definition, healthy + row(77, canonicalLink, '<td><select><option>Private wrong</option><option selected>Private selected</option></select></td><td><object><span>Private fallback</span></object></td><td><video>Private video</video></td>') + row(78, 'href=\"/mod/assign/view.php?id=78\"', '<td><time>April 1</time></td><td><svg></svg>Submitted</td><td>0</td>'));",
   "  const extra = list[process.env.CASE];",
   "  const body = layout[process.env.CASE] ?? (extra ? table(definition, (process.env.CASE === 'nested-hidden' ? '' : healthy) + extra) : table(id === '43' ? ['Week', ...definition] : definition, dataRows));",
-  "  const authenticated = process.env.CASE === 'encoded-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-&#57;&#57;\">' + body + '</body>' : process.env.CASE === 'wrong-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-99\">' + body + '</body>' : body;",
+  "  const authenticated = process.env.CASE === 'wrong-page-type' ? '<body id=\"page-mod-forum-index\" class=\"course-42\">' + body + '</body>' : process.env.CASE === 'encoded-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-&#57;&#57;\">' + body + '</body>' : process.env.CASE === 'wrong-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-99\">' + body + '</body>' : body;",
   "  const response = new Response(authenticated);",
 
   "  const responseUrl = process.env.CASE === 'populated-wrong-course' ? new URL('?id=999', url).href : process.env.CASE === 'populated-wrong-origin' ? 'https://other.invalid' + url.pathname + url.search : url.href;",
@@ -406,11 +411,13 @@ test('an encoded conflicting course body is still rejected', () => {
 });
 
 test('contradictory body headings do not reassign deadlines', () => {
-  const md = run('body-heading', ['--course', '42']);
-  assert.match(md, /Task 42 \| March 10/);
-  assert.match(md, /Task 78 \| March 10/);
-  assert.doesNotMatch(md, /Task 77|April 4/);
-  assert.equal(md.split(warning).length - 1, 1);
+  for (const scenario of ['body-heading', 'semantic-body-heading']) {
+    const md = run(scenario, ['--course', '42']);
+    assert.match(md, /Task 42 \| March 10/);
+    assert.match(md, /Task 78 \| March 10/);
+    assert.doesNotMatch(md, /Task 77|April 4/);
+    assert.equal(md.split(warning).length - 1, 1);
+  }
 });
 test('nontext deadline controls are unavailable, not confirmed blanks', () => {
   const md = run('content-not-blank', ['--course', '42']);
@@ -434,4 +441,41 @@ test('unrelated navigation does not warn, but crossed explicit header references
   assert.match(cross, /Task 42 \| March 10/);
   assert.doesNotMatch(cross, /Task 77|April 4/);
   assert.equal(cross.split(warning).length - 1, 1);
+});
+
+test('raw textarea content is unavailable rather than a confirmed blank', () => {
+  const md = run('textarea-date', ['--course', '42']);
+  assert.match(md, /Task 42 \| March 10/);
+  assert.match(md, /Task 77 \| Unavailable \| Submitted/);
+  assert.match(md, /Task 78 \| Unavailable \| Submitted/);
+  assert.doesNotMatch(md, /Private|No due date/);
+  assert.equal(md.split(warning).length - 1, 1);
+});
+test('ambiguous module IDs are excluded across courses, not resurrected by one sibling', () => {
+  const md = run('ambiguous-across-courses', ['--all']);
+  assert.match(md, /Hidden Course \| Task 43/);
+  assert.match(md, /Visible Course \| Task 78/);
+  assert.doesNotMatch(md, /Task 42/);
+  assert.equal(md.split(warning).length - 1, 1);
+});
+test('explicit contradictory page roles fail closed despite matching course ID', () => {
+  const md = run('wrong-page-type', ['--course', '42']);
+  assert.doesNotMatch(md, /Visible deadline/);
+  assert.equal(md.split(warning).length - 1, 1);
+});
+
+test('nontext embedded content and accessible icon labels are not trusted as blanks', () => {
+  const md = run('semantic-date-controls', ['--course', '42']);
+  assert.match(md, /Task 42 \| March 10/);
+  assert.match(md, /Task 77 \| Unavailable \| Unavailable \| Unavailable/);
+  assert.doesNotMatch(md, /Private label|No due date/);
+  assert.equal(md.split(warning).length - 1, 1);
+});
+
+test('control choices and fallback text are not date values', () => {
+  const md = run('control-descendants', ['--course', '42']);
+  assert.match(md, /Task 77 \| Unavailable \| Unavailable \| Unavailable/);
+  assert.match(md, /Task 78 \| April 1 \| Submitted \| 0/);
+  assert.doesNotMatch(md, /Private/);
+  assert.equal(md.split(warning).length - 1, 1);
 });

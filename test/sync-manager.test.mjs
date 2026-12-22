@@ -87,8 +87,17 @@ test('offline initial scoped JSON limits the baseline inventory', async (t) => {
     assert.doesNotMatch(result.stdout + result.stderr, /Offline fixture prohibits|AssertionError/);
     return result;
   };
+  const assertCourseError = (args) => {
+    const result = run(['diff', ...args], 1);
+    assert.equal(result.stdout, '', 'invalid selectors must not emit a saved report');
+    const error = JSON.parse(result.stderr);
+    assert.equal(error.error, true);
+    assert.match(error.message, /Invalid course ID/);
+    assert.doesNotMatch(result.stderr, /coursesAdded|Selected|Other|Stored text ID/);
+  };
   try {
     await fs.mkdir(snapshots, { recursive: true });
+    assertCourseError(['--course=bogus', '--json']); // Argument errors precede snapshot reads.
     await fs.writeFile(latestPath, bytes);
     const unscoped = JSON.parse(run(['diff', '--json']).stdout);
     assert.deepEqual(unscoped, new SyncManager().diffSnapshots(null, latest));
@@ -98,6 +107,7 @@ test('offline initial scoped JSON limits the baseline inventory', async (t) => {
       ['selected inventory retains duplicate rows and nested activity counts', ['--course', '72'],
         [{ id: 72, fullname: 'Selected' }, { id: '072', fullname: 'Selected duplicate' }], 3],
       ['positional course preserves text ID', ['74'], [{ id: '074', fullname: 'Stored text ID' }], 0],
+      ['equals selector accepts leading zeros', ['--course=074'], [{ id: '074', fullname: 'Stored text ID' }], 0],
       ['absent course returns empty inventory', ['--course', '99'], [], 0],
     ]) {
       await t.test(name, () => {
@@ -112,14 +122,22 @@ test('offline initial scoped JSON limits the baseline inventory', async (t) => {
       });
     }
     assert.match(run(['diff', '--course', '72']).stdout, /No comparison was made\.[\s\S]*Moodle was not checked/);
-    const invalid = run(['diff', '--course', 'bogus', '--json'], 1);
-    assert.match(invalid.stdout + invalid.stderr, /Invalid course ID/);
+    await t.test('invalid explicit course selectors never fall back to an unfiltered or positional report', () => {
+      for (const args of [
+        ['--json', '--course'], ['--course', '--json'], ['--course', '', '--json'], ['--course=', '--json'],
+        ['--course', '-1', '--json'], ['--course=-1', '--json'], ['--course=0', '--json'],
+        ['--course', 'bogus', '--json'], ['--course=1e2', '--json'], ['--course=9007199254740992', '--json'],
+        ['72', '--course=', '--json'], ['--course', '--json', '72'],
+        ['--course=72', '--course', '73', '--json'], ['--course', '72', '--course=', '--json'],
+      ]) assertCourseError(args);
+    });
     assert.deepEqual(await fs.readdir(snapshots), ['latest.json']);
     assert.equal(await fs.readFile(latestPath, 'utf8'), bytes);
 
     const previous = { timestamp: '2026-12-05T00:00:00.000Z', courses: [], assignments: [], timeline: [] };
     const previousBytes = JSON.stringify(previous);
     await fs.writeFile(previousPath, previousBytes);
+    assertCourseError(['--course', '-1', '--json']);
     const compared = JSON.parse(run(['diff', '--course', '72', '--json']).stdout);
     const expectedComparison = new SyncManager().diffSnapshots(previous, latest, { courseId: 72 });
     assert.deepEqual(compared, JSON.parse(JSON.stringify(expectedComparison)));
