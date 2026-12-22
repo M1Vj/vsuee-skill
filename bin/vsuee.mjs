@@ -1804,6 +1804,7 @@ async function main() {
         const all = args.includes('--all') || args.includes('-a');
 
         let md = '';
+        const mdCell = value => String(value).replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
         if (courseId) {
           const c = await client.getCourseContents(courseId);
           md += `# ${c.title} (ID: ${c.id})\n\n`;
@@ -1821,7 +1822,7 @@ async function main() {
               md += `|---|---|---|---|---|---|\n`;
               for (const a of assigns) {
                 const link = a.link ? `[View Assignment](${a.link})` : 'N/A';
-                md += `| ${a.id} | ${(a.name || 'Untitled').replace(/\|/g, '-')} | ${a.duedate || 'No due date'} | ${a.submissionStatus || 'Pending'} | ${a.grade || 'No grade'} | ${link} |\n`;
+                md += `| ${a.id} | ${mdCell(a.name || 'Untitled')} | ${mdCell(a.duedate || 'No due date')} | ${mdCell(a.submissionStatus || 'Pending')} | ${mdCell(a.grade || 'No grade')} | ${link} |\n`;
               }
               md += '\n';
             }
@@ -1850,8 +1851,20 @@ async function main() {
           let courses = [];
           let failed = false;
           try {
-            courses = await client.getCourses({ all, strict: true, requireVerifiedEmpty: true });
-            md += `# Enrolled Courses Catalog (${courses.length} courses)\n\n`;
+            const catalog = await client.getCourses({ all, strict: true, requireVerifiedCatalog: true });
+            const seenCourseIds = new Set();
+            courses = catalog.filter(course => {
+              const id = String(course?.id ?? '');
+              if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)) || seenCourseIds.has(id)) {
+                failed = true;
+                return false;
+              }
+              seenCourseIds.add(id);
+              return true;
+            });
+            md += failed
+              ? `# Enrolled Courses Catalog (${courses.length} verified)\n\n`
+              : `# Enrolled Courses Catalog (${courses.length} courses)\n\n`;
           } catch {
             failed = true;
             md += "# Enrolled Courses Catalog (course list unavailable)\n\n";
@@ -1878,7 +1891,7 @@ async function main() {
               for (const a of assigns) {
                 const cName = a.coursename || (a.courseid ? `Course ${a.courseid}` : 'General');
                 const link = a.link ? `[View Assignment](${a.link})` : 'N/A';
-                md += `| ${cName.replace(/\|/g, '-')} | ${(a.name || 'Untitled').replace(/\|/g, '-')} | ${a.duedate || 'No due date'} | ${a.submissionStatus || 'Pending'} | ${a.grade || 'No grade'} | ${link} |\n`;
+                md += `| ${mdCell(cName)} | ${mdCell(a.name || 'Untitled')} | ${mdCell(a.duedate || 'No due date')} | ${mdCell(a.submissionStatus || 'Pending')} | ${mdCell(a.grade || 'No grade')} | ${link} |\n`;
               }
               md += '\n';
             }
