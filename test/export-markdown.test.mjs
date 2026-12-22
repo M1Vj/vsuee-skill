@@ -75,6 +75,10 @@ const mock = [
   "  layout['ambiguous-across-courses'] = table(definition, id === '43' ? healthy + row(43, 'href=\"/mod/assign/view.php?id=43\"', full) : healthy + row(42, 'href=\"/mod/assign/view.php?id=42\"', full.replace('March 10','April 19')) + row78);",
   "  layout['semantic-date-controls'] = table(definition, healthy + row(77, canonicalLink, '<td><iframe src=\"about:blank\"></iframe></td><td><embed src=\"example.invalid\"></td><td><i role=\"img\" aria-label=\"Private label\"></i></td>'));",
   "  layout['control-descendants'] = table(definition, healthy + row(77, canonicalLink, '<td><select><option>Private wrong</option><option selected>Private selected</option></select></td><td><object><span>Private fallback</span></object></td><td><video>Private video</video></td>') + row(78, 'href=\"/mod/assign/view.php?id=78\"', '<td><time>April 1</time></td><td><svg></svg>Submitted</td><td>0</td>'));",
+  "  layout['cell-label'] = table(definition, healthy + row(77, canonicalLink, '<td aria-label=\"Private date\">&nbsp;</td><td><i hidden>Private icon</i><input value=\"Private option\"></td><td title=\"Private tooltip\"></td>'));",
+  "  layout['foreign-self-close'] = table(definition, healthy + row(77, canonicalLink, '<td><svg aria-label=\"Private date\"/></td><td>Submitted</td><td>Pending grade</td>') + row(78, 'href=\"/mod/assign/view.php?id=78\"', '<td><svg aria-hidden=\"true\"/>April 19</td><td>Submitted</td><td>Pending grade</td>'));",
+  "  layout['bad-empty-sibling'] = table(definition, healthy) + stock.replace('colspan=\"4\"', 'colspan=\"3\"');",
+  "  layout['good-empty-sibling'] = table(definition, healthy) + stock;",
   "  const extra = list[process.env.CASE];",
   "  const body = layout[process.env.CASE] ?? (extra ? table(definition, (process.env.CASE === 'nested-hidden' ? '' : healthy) + extra) : table(id === '43' ? ['Week', ...definition] : definition, dataRows));",
   "  const authenticated = process.env.CASE === 'wrong-page-type' ? '<body id=\"page-mod-forum-index\" class=\"course-42\">' + body + '</body>' : process.env.CASE === 'encoded-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-&#57;&#57;\">' + body + '</body>' : process.env.CASE === 'wrong-body-course' ? '<body id=\"page-mod-assign-index\" class=\"course-99\">' + body + '</body>' : body;",
@@ -478,4 +482,29 @@ test('control choices and fallback text are not date values', () => {
   assert.match(md, /Task 78 \| April 1 \| Submitted \| 0/);
   assert.doesNotMatch(md, /Private/);
   assert.equal(md.split(warning).length - 1, 1);
+});
+
+test('cell-level labels and mixed withheld and unreadable content are not blank', () => {
+  const md = run('cell-label', ['--course', '42']);
+  assert.match(md, /Task 42 \| March 10/);
+  assert.match(md, /Task 77 \| Unavailable \| Unavailable \| Unavailable/);
+  assert.doesNotMatch(md, /Private|No due date/);
+  assert.equal(md.split(warning).length - 1, 1);
+});
+
+test('self-closing foreign icons do not consume subsequent cells or verified rows', () => {
+  const md = run('foreign-self-close', ['--course', '42']);
+  assert.match(md, /Task 42 \| March 10/);
+  assert.match(md, /Task 77 \| Unavailable \| Submitted/);
+  assert.match(md, /Task 78 \| April 19 \| Submitted/);
+  assert.doesNotMatch(md, /Private date/);
+  assert.equal(md.split(warning).length - 1, 1);
+});
+test('a malformed empty sibling still warns beside a verified table', () => {
+  const bad = run('bad-empty-sibling', ['--course', '42']);
+  assert.match(bad, /Task 42 \| March 10/);
+  assert.equal(bad.split(warning).length - 1, 1);
+  const good = run('good-empty-sibling', ['--course', '42']);
+  assert.match(good, /Task 42 \| March 10/);
+  assert.ok(!good.includes(warning));
 });
