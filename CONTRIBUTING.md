@@ -17,7 +17,7 @@ Thank you for your interest in improving `vsuee`! This project is designed as an
 ## 2. Development Setup
 
 ### Prerequisites
-- Node.js >= 18.0.0
+- Node.js 22.x for contributor tests, matching pull request CI. The package still declares Node.js 18.0.0 as its runtime minimum, but that version lacks the `--test` flag used below.
 - Git
 
 ### Getting Started
@@ -32,10 +32,7 @@ npm run test:unit
 ```
 
 ### Optional Playwright Support
-For browser-based screenshots and interactive login fallback:
-```bash
-npm install playwright
-```
+For browser-based screenshots and interactive login fallback, see [Optional browser setup](README.md#optional-browser-setup).
 
 ---
 

@@ -12,8 +12,14 @@ import { promisify } from 'node:util';
 import { MoodleClient, expandHome, ProgressIndicator } from '../lib/moodle-client.mjs';
 import { BrowserRunner } from '../lib/browser-runner.mjs';
 import { SyncManager } from '../lib/sync-manager.mjs';
+import { readDaemonLogs } from '../lib/daemon-logs.mjs';
 
 const execFileAsync = promisify(execFile);
+
+function isCompletedAssignmentStatus(status) {
+  // Unfinished Moodle statuses can contain "submitted" without starting with it.
+  return /^(?:submitted|graded)\b/i.test((status ?? '').trim());
+}
 
 const USAGE = `
 VSUEE CLI — Visayas State University E-Learning Environment Toolkit
@@ -92,7 +98,7 @@ Options:
   --viewport-only            Capture only visible viewport instead of full scrollable page
   --width <px>, --height <px> Custom viewport dimensions for screenshot
   --timeout <ms>             Navigation and element search timeout in ms
-  --deep                     Deep scan all child lesson pages/discussions for embedded images
+  --deep                     Scan child lessons for a course ID or course selector; pasted URLs scan one page
   --include-theme            Include theme icons/logos (excluded by default)
   --out <file>               Custom output file path (screenshot, markdown export, or ics)
   --interval <mins>          Watch interval in minutes (default: 15)
@@ -176,6 +182,90 @@ function reportAutoDownloadFailures(summary) {
     const files = failed === 1 ? 'file' : 'files';
     console.error(`${failed} course ${files} did not download. To try again, run vsuee download <course-id>.`);
   }
+}
+
+function printModuleDownload(result, target) {
+  // Numeric assignment results carry a type tag. Explicit selectors return the
+  // assignment summary directly, which also includes attachment errors and skips.
+  const isExplicitAssignment =
+    result.type === undefined && Array.isArray(result.errors) && Number.isInteger(result.skippedCount);
+  const isAssignment =
+    (/^\d+$/.test(target.trim()) && result.type === 'assign') || isExplicitAssignment;
+  if (isAssignment && Array.isArray(result.files)) {
+    if (isExplicitAssignment && result.files.length === 0) {
+      console.log(`\nNo matching attachments: ${result.title || target}`);
+      console.log('Downloaded:   0 file(s)');
+      console.log('');
+      return;
+    }
+    const available = result.files.filter(file => !Object.hasOwn(file, 'error'));
+    const failed = result.files.length - available.length;
+    const existing = available.filter(file => file.skipped).length;
+    const status = failed
+      ? (available.length ? 'Download incomplete' : 'Download failed')
+      : 'Download completed';
+    console.log(`\n${status}: ${result.title || target}`);
+    if (available.length) {
+      console.log(`Saved to:     ${result.destination}`);
+      console.log(`Downloaded:   ${available.length - existing} file(s)`);
+      if (existing) console.log(`Existing:     ${existing} file(s)`);
+      for (const file of available) {
+        console.log(`  - ${file.name} (${file.path})${file.skipped ? ' [existing]' : ''}`);
+      }
+    }
+    if (failed) console.log(`Failed:       ${failed} attachment(s)`);
+    console.log('');
+    return;
+  }
+  console.log(`\nDownload completed: ${result.name || result.title || target}`);
+  console.log(`Saved to:     ${result.savedPath || result.destination}`);
+  if (result.size) console.log(`Size:         ${(result.size / 1024).toFixed(1)} KB`);
+  if (result.isFolder === true && result.fileCount === 0) console.log('Downloaded:   0 files (empty folder)');
+  if (result.skipped) console.log(`Status:       Skipped (identical file exists, use --force to overwrite)`);
+  if (result.files && result.files.length > 0) {
+    console.log(`Downloaded:   ${result.downloadCount} file(s)`);
+    for (const f of result.files) {
+      console.log(`  - ${f.name} (${f.path})`);
+    }
+  }
+  console.log('');
+}
+
+function printAssignmentFileDownload(result, assignId, kind) {
+  const isRubric = kind === 'Rubric';
+  const files = isRubric ? result.downloadedFiles : result.files;
+  const available = files.filter((file) => !Object.hasOwn(file, 'error'));
+  const failed = files.length - available.length;
+  const existing = available.filter((file) => file.skipped).length;
+  const criteria = isRubric ? result.rubricMarkdownPath : null;
+  const hasOutput = available.length > 0 || Boolean(criteria);
+
+  if (!failed && !hasOutput) {
+    const missing = isRubric ? 'rubric attachments or grading criteria' : 'student submitted files';
+    console.log(`\n[i] No ${missing} found for assignment ${assignId}.\n`);
+    return;
+  }
+
+  const downloaded = available.length - existing;
+  const cachedOnly = existing > 0 && downloaded === 0 && !criteria;
+  const completed = isRubric
+    ? (cachedOnly ? '[✔] Rubric files available' : '[✔] Rubric download complete')
+    : cachedOnly ? `[✔] Submitted Files Available: ${existing} file(s)` :
+      `[✔] Submitted Files Downloaded: ${downloaded} file(s)`;
+  const status = failed ? `${kind} download ${hasOutput ? 'incomplete' : 'failed'}` : completed;
+  console.log('\n======================================================');
+  console.log(` ${status}`);
+  if (hasOutput) {
+    console.log(` Saved to:  ${result.destination}`);
+    if (isRubric) console.log(` Files:     ${available.length} file(s)`);
+    if (existing) console.log(` Existing:  ${existing} file(s)`);
+    for (const file of available) {
+      console.log(`  - ${file.name} (${file.savedPath || file.path})${file.skipped ? ' [existing]' : ''}`);
+    }
+    if (criteria) console.log(`  - Rubric Criteria Document: ${criteria}`);
+  }
+  if (failed) console.log(` Failed files: ${failed}`);
+  console.log('======================================================\n');
 }
 
 async function main() {
@@ -276,8 +366,43 @@ async function main() {
 
   try {
     if (sessionClearIntent && !clearSession) throw new Error('Usage: vsuee session clear [--json]');
-    // Local clearing does not need to load credentials or create the config directory.
-    if (!clearSession) {
+    let exportCourseId = null;
+    if (command === 'export') {
+      const selectors = [];
+      let sawCommand = false;
+      const outputFlags = new Set(['--out', '--dest', '--file', '-o']);
+      const toggles = new Set(['--all', '-a', '--include-hidden', '--json']);
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (toggles.has(arg)) continue;
+        const flag = arg.split('=', 1)[0];
+        if (outputFlags.has(flag) || flag === '--course') {
+          const value = arg.includes('=') ? arg.slice(flag.length + 1) : args[++i];
+          if (flag === '--course') selectors.push(value);
+          else if (!value || value.startsWith('-')) throw new Error('Specify an export file after the output option.');
+          continue;
+        }
+        if (arg === 'export' && !sawCommand) {
+          sawCommand = true;
+          continue;
+        }
+        // A raw malformed positional value must never disappear into an
+        // unfiltered catalog via the shared command-line fallback.
+        selectors.push(arg);
+      }
+      if (selectors.length > 1) throw new Error('Specify one course ID, using --course or a positional argument.');
+      if (selectors.length) {
+        const value = selectors[0];
+        if (!/^\d+$/.test(value ?? '') || Number(value) < 1 || !Number.isSafeInteger(Number(value))) {
+          throw new Error('Course ID must be a positive integer.');
+        }
+        exportCourseId = String(Number(value));
+      }
+    }
+
+    // Local clearing and offline snapshot comparisons do not need session state.
+    const liveDiff = command === 'diff' && args.includes('--live');
+    if (!clearSession && (command !== 'diff' || liveDiff)) {
       try {
         await client.init();
       } catch (err) {
@@ -848,7 +973,7 @@ async function main() {
             if (pendingAssigns.length > 0) {
               console.log(`[Course Assignment Deadlines] (${pendingAssigns.length}):`);
               for (const a of pendingAssigns) {
-                const isSub = a.submissionStatus && a.submissionStatus.toLowerCase().includes('submitted');
+                const isSub = isCompletedAssignmentStatus(a.submissionStatus);
                 const badge = isSub ? '[SUBMITTED]' : '[PENDING]';
                 console.log(`• ${badge} ${a.name} (ID: ${a.id})`);
                 if (a.coursename) console.log(`  Course:    ${a.coursename}`);
@@ -872,8 +997,7 @@ async function main() {
         let assigns = await client.getAssignments(courseId, { alignListingColumns: true });
 
         if (pendingOnly) {
-          // Moodle includes "submitted" in unfinished statuses such as "Draft (not submitted)".
-          assigns = assigns.filter(a => !/^(?:submitted|graded)\b/i.test(a.submissionStatus.trim()));
+          assigns = assigns.filter(a => !isCompletedAssignmentStatus(a.submissionStatus));
         }
 
         if (isJson) {
@@ -922,20 +1046,8 @@ async function main() {
           if (progress) progress.finish();
           if (isJson) {
             console.log(JSON.stringify(rubricRes, null, 2));
-          } else if (rubricRes.downloadedFiles.length === 0 && !rubricRes.rubricMarkdownPath) {
-            console.log(`\n[i] No rubric attachments or grading criteria found for assignment ${assignId}.\n`);
           } else {
-            console.log(`\n======================================================`);
-            console.log(` [✔] Rubric Files & Criteria Saved`);
-            console.log(` Saved to:  ${rubricRes.destination}`);
-            console.log(` Files:     ${rubricRes.downloadedFiles.length} file(s)`);
-            for (const f of rubricRes.downloadedFiles) {
-              console.log(`  - ${f.name} (${f.savedPath || f.path})`);
-            }
-            if (rubricRes.rubricMarkdownPath) {
-              console.log(`  - Rubric Criteria Document: ${rubricRes.rubricMarkdownPath}`);
-            }
-            console.log(`======================================================\n`);
+            printAssignmentFileDownload(rubricRes, assignId, 'Rubric');
           }
           break;
         }
@@ -958,16 +1070,8 @@ async function main() {
           if (progress) progress.finish();
           if (isJson) {
             console.log(JSON.stringify(subRes, null, 2));
-          } else if (subRes.count === 0 && subRes.files.length === 0) {
-            console.log(`\n[i] No student submitted files found for assignment ${assignId}.\n`);
           } else {
-            console.log(`\n======================================================`);
-            console.log(` [✔] Submitted Files Downloaded: ${subRes.count} file(s)`);
-            console.log(` Saved to:  ${subRes.destination}`);
-            for (const f of subRes.files) {
-              console.log(`  - ${f.name} (${f.savedPath || f.path})`);
-            }
-            console.log(`======================================================\n`);
+            printAssignmentFileDownload(subRes, assignId, 'Submission');
           }
           break;
         }
@@ -1145,20 +1249,8 @@ async function main() {
 
           if (isJson) {
             console.log(JSON.stringify(rubricRes, null, 2));
-          } else if (rubricRes.downloadedFiles.length === 0 && !rubricRes.rubricMarkdownPath) {
-            console.log(`\n[i] No rubric attachments or grading criteria found for assignment ${assignId}.\n`);
           } else {
-            console.log(`\n======================================================`);
-            console.log(` [✔] Rubric Files & Criteria Saved`);
-            console.log(` Saved to:  ${rubricRes.destination}`);
-            console.log(` Files:     ${rubricRes.downloadedFiles.length} file(s)`);
-            for (const f of rubricRes.downloadedFiles) {
-              console.log(`  - ${f.name} (${f.savedPath || f.path})`);
-            }
-            if (rubricRes.rubricMarkdownPath) {
-              console.log(`  - Rubric Criteria Document: ${rubricRes.rubricMarkdownPath}`);
-            }
-            console.log(`======================================================\n`);
+            printAssignmentFileDownload(rubricRes, assignId, 'Rubric');
           }
           break;
         }
@@ -1182,16 +1274,8 @@ async function main() {
 
           if (isJson) {
             console.log(JSON.stringify(subRes, null, 2));
-          } else if (subRes.count === 0 && subRes.files.length === 0) {
-            console.log(`\n[i] No student submitted files found for assignment ${assignId}.\n`);
           } else {
-            console.log(`\n======================================================`);
-            console.log(` [✔] Submitted Files Downloaded: ${subRes.count} file(s)`);
-            console.log(` Saved to:  ${subRes.destination}`);
-            for (const f of subRes.files) {
-              console.log(`  - ${f.name} (${f.savedPath || f.path})`);
-            }
-            console.log(`======================================================\n`);
+            printAssignmentFileDownload(subRes, assignId, 'Submission');
           }
           break;
         }
@@ -1450,17 +1534,7 @@ async function main() {
         if (isJson) {
           console.log(JSON.stringify(result, null, 2));
         } else {
-          console.log(`\nDownload completed: ${result.name || result.title || target}`);
-          console.log(`Saved to:     ${result.savedPath || result.destination}`);
-          if (result.size) console.log(`Size:         ${(result.size / 1024).toFixed(1)} KB`);
-          if (result.skipped) console.log(`Status:       Skipped (identical file exists, use --force to overwrite)`);
-          if (result.files && result.files.length > 0) {
-            console.log(`Downloaded:   ${result.downloadCount} file(s)`);
-            for (const f of result.files) {
-              console.log(`  - ${f.name} (${f.path})`);
-            }
-          }
-          console.log('');
+          printModuleDownload(result, target);
         }
         break;
       }
@@ -1480,17 +1554,7 @@ async function main() {
           if (isJson) {
             console.log(JSON.stringify(result, null, 2));
           } else {
-            console.log(`\nDownload completed: ${result.name || result.title || modId}`);
-            console.log(`Saved to:     ${result.savedPath || result.destination}`);
-            if (result.size) console.log(`Size:         ${(result.size / 1024).toFixed(1)} KB`);
-            if (result.skipped) console.log(`Status:       Skipped (identical file exists, use --force to overwrite)`);
-            if (result.files && result.files.length > 0) {
-              console.log(`Downloaded:   ${result.downloadCount} file(s)`);
-              for (const f of result.files) {
-                console.log(`  - ${f.name} (${f.path})`);
-              }
-            }
-            console.log('');
+            printModuleDownload(result, modId);
           }
           break;
         }
@@ -1523,8 +1587,12 @@ async function main() {
         if (isJson) {
           console.log(JSON.stringify(result, null, 2));
         } else {
-          console.log(`\nDownload completed for "${result.course}"`);
-          console.log(`Saved to:     ${result.destination}`);
+          const available = result.downloadCount + result.skippedCount;
+          const status = result.errors.length
+            ? (available ? 'Download incomplete' : 'Download failed')
+            : available ? 'Download completed' : 'No matching course materials';
+          console.log(`\n${status} for "${result.course}"`);
+          if (available) console.log(`Saved to:     ${result.destination}`);
           console.log(`Downloaded:   ${result.downloadCount} files`);
           if (result.skippedCount > 0) {
             console.log(`Skipped:      ${result.skippedCount} identical files (use --force to overwrite)`);
@@ -1625,9 +1693,22 @@ async function main() {
 
       case 'diff': {
         const sm = new SyncManager();
-        const live = args.includes('--live');
+        const live = liveDiff;
         const all = args.includes('--all') || args.includes('-a');
-        const courseId = getArg('--course') || getPositionalArg(1);
+        const courseOption = getArg('--course');
+        if (!live && isJson) {
+          // A missing value must not fall back to a positional ID or all saved courses.
+          const flags = args.filter(arg => arg === '--course' || arg.startsWith('--course='));
+          if (flags.length > 1) throw new Error('Invalid course ID. Specify --course at most once.');
+          if (flags.length) {
+            const raw = courseOption?.trim() ?? '';
+            const id = Number(raw);
+            if (!/^\d+$/.test(raw) || !Number.isSafeInteger(id) || id <= 0) {
+              throw new Error('Invalid course ID. Expected a positive integer for --course.');
+            }
+          }
+        }
+        const courseId = courseOption || getPositionalArg(1);
 
         let oldSnapshot;
         let newSnapshot;
@@ -1647,9 +1728,16 @@ async function main() {
         const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
 
         if (isJson) {
-          console.log(JSON.stringify(diffResult, null, 2));
+          const output = !live && courseId && diffResult.isInitial
+            ? sm.scopeInitialSavedCourseDiff(diffResult, newSnapshot, courseId)
+            : diffResult;
+          console.log(JSON.stringify(output, null, 2));
         } else {
-          console.log(sm.formatDiffReport(diffResult, { context: 'diff' }));
+          console.log(sm.formatDiffReport(diffResult, {
+            context: 'diff',
+            savedSnapshots: !live,
+            savedCourseScope: !live && courseId && oldSnapshot ? { courseId, oldSnapshot, newSnapshot } : null,
+          }));
         }
         break;
       }
@@ -1766,31 +1854,37 @@ async function main() {
       }
 
       case 'export': {
-        const courseId = getArg('--course') || getPositionalArg(1);
+        const courseId = exportCourseId;
         const outFile = getArg('--out') || getArg('--dest') || getArg('--file') || getArg('-o');
-        const all = args.includes('--all') || args.includes('-a');
+        const all = args.includes('--all') || args.includes('-a') || args.includes('--include-hidden');
 
         let md = '';
+        const mdCell = value => String(value).replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
         if (courseId) {
-          const c = await client.getCourseContents(courseId);
+          const c = await client.getCourseContents(courseId, { requireMatchingCourseView: true });
           md += `# ${c.title} (ID: ${c.id})\n\n`;
           md += `Portal Link: [${c.title}](${c.url})\n\n`;
 
+          let failed = false;
           try {
-            const assigns = await client.getAssignments(courseId);
+            const assigns = await client.getAssignments(courseId, {
+              strict: true, alignListingColumns: true, requireRecognizedEmpty: true,
+              onIncomplete: () => { failed = true; },
+            });
             if (assigns && assigns.length > 0) {
               md += `## Assignments & Deadlines (${assigns.length})\n\n`;
               md += `| ID | Assignment | Due Date | Status | Grade | Link |\n`;
               md += `|---|---|---|---|---|---|\n`;
               for (const a of assigns) {
                 const link = a.link ? `[View Assignment](${a.link})` : 'N/A';
-                md += `| ${a.id} | ${(a.name || 'Untitled').replace(/\|/g, '-')} | ${a.duedate || 'No due date'} | ${a.submissionStatus || 'Pending'} | ${a.grade || 'No grade'} | ${link} |\n`;
+                md += `| ${a.id} | ${mdCell(a.name || 'Untitled')} | ${mdCell(a.duedate || 'No due date')} | ${mdCell(a.submissionStatus || 'Pending')} | ${mdCell(a.grade || 'No grade')} | ${link} |\n`;
               }
               md += '\n';
             }
           } catch {
-            // continue if assignments unavailable
+            failed = true;
           }
+          if (failed) md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
 
           for (const s of c.sections) {
             md += `## Section ${s.number}: ${s.name}${s.hidden ? ' *(Hidden)*' : ''}\n\n`;
@@ -1809,24 +1903,69 @@ async function main() {
             md += '\n';
           }
         } else {
-          const courses = await client.getCourses({ all });
-          md += `# Enrolled Courses Catalog (${courses.length} courses)\n\n`;
+          let courses = [];
+          let failed = false;
+          try {
+            const catalog = await client.getCourses({
+              all, strict: true, requireVerifiedCatalog: true,
+              onIncomplete: () => { failed = true; },
+            });
+            const seenCourseIds = new Set();
+            courses = catalog.filter(course => {
+              const value = course?.id;
+              const id = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+              if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)) || seenCourseIds.has(id)) {
+                failed = true;
+                return false;
+              }
+              seenCourseIds.add(id);
+              return true;
+            });
+            md += failed
+              ? `# Enrolled Courses Catalog (${courses.length} verified)\n\n`
+              : `# Enrolled Courses Catalog (${courses.length} courses)\n\n`;
+          } catch {
+            failed = true;
+            md += "# Enrolled Courses Catalog (course list unavailable)\n\n";
+          }
 
           try {
-            const assigns = await client.getAssignments();
-            if (assigns && assigns.length > 0) {
-              md += `## Upcoming Deadlines & Action Items (${assigns.length})\n\n`;
+            const assigns = [];
+            const ambiguousModules = new Set();
+            for (const course of courses) {
+              try {
+                const rows = await client.getAssignments(course.id, {
+                  strict: true, alignListingColumns: true, requireRecognizedEmpty: true,
+                  onIncomplete: () => { failed = true; },
+                  onAmbiguousAssignment: id => { ambiguousModules.add(id); },
+                });
+                assigns.push(...rows.map(row => ({ ...row, coursename: course.fullname })));
+              } catch {
+                failed = true;
+              }
+            }
+            const seenModules = new Set();
+            const duplicateModules = new Set(ambiguousModules);
+            for (const row of assigns) {
+              if (seenModules.has(row.id)) duplicateModules.add(row.id);
+              else seenModules.add(row.id);
+            }
+            if (duplicateModules.size) failed = true;
+            const verified = assigns.filter(row => !duplicateModules.has(row.id));
+            if (failed) md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
+            if (verified.length > 0) {
+              md += `## Upcoming Deadlines & Action Items (${verified.length})\n\n`;
               md += `| Course | Assignment | Due Date | Status | Grade | Link |\n`;
               md += `|---|---|---|---|---|---|\n`;
-              for (const a of assigns) {
+              for (const a of verified) {
                 const cName = a.coursename || (a.courseid ? `Course ${a.courseid}` : 'General');
                 const link = a.link ? `[View Assignment](${a.link})` : 'N/A';
-                md += `| ${cName.replace(/\|/g, '-')} | ${(a.name || 'Untitled').replace(/\|/g, '-')} | ${a.duedate || 'No due date'} | ${a.submissionStatus || 'Pending'} | ${a.grade || 'No grade'} | ${link} |\n`;
+                md += `| ${mdCell(cName)} | ${mdCell(a.name || 'Untitled')} | ${mdCell(a.duedate || 'No due date')} | ${mdCell(a.submissionStatus || 'Pending')} | ${mdCell(a.grade || 'No grade')} | ${link} |\n`;
               }
               md += '\n';
             }
           } catch {
-            // continue if assignments unavailable
+            md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
           }
 
           for (const c of courses) {
@@ -2027,23 +2166,9 @@ ${progArgsXml}
           }
 
           case 'logs': {
-            const linesCount = parseInt(getArg('--limit') || '30', 10);
-            let stdoutContent = '';
-            let stderrContent = '';
-
-            try {
-              const rawOut = await fs.readFile(stdoutPath, 'utf8');
-              stdoutContent = rawOut.split('\n').slice(-linesCount).join('\n');
-            } catch {
-              stdoutContent = '(No stdout logs found)';
-            }
-
-            try {
-              const rawErr = await fs.readFile(stderrPath, 'utf8');
-              stderrContent = rawErr.split('\n').slice(-linesCount).join('\n');
-            } catch {
-              stderrContent = '(No stderr logs found)';
-            }
+            const { stdout: stdoutContent, stderr: stderrContent } = await readDaemonLogs(args, {
+              stdoutPath, stderrPath, readFile: fs.readFile,
+            });
 
             if (isJson) {
               console.log(JSON.stringify({ stdout: stdoutContent, stderr: stderrContent }, null, 2));
@@ -2160,8 +2285,14 @@ ${progArgsXml}
         const section = getArg('--section') || undefined;
         const concurrency = parseInt(getArg('--concurrency', '-c') || '4', 10);
 
-        if (!isJson) console.log(`Extracting content images from ${target}${deep ? ' (deep scan enabled)' : ''}${section ? ` (section: ${section})` : ''} [parallel streams: ${concurrency}]...`);
+        if (!isJson) {
+          console.log(`Extracting content images from ${target}${section ? ` (section: ${section})` : ''} [parallel streams: ${concurrency}]...`);
+          if (deep && /^(?:https?:\/\/|\/)/i.test(target.trim())) {
+            console.log('A pasted URL scans one page. Use a course ID or "course <id>" to scan child lessons.');
+          }
+        }
         let progress = null;
+        let discoveryFailures = 0;
         const result = await client.downloadImagesFromTarget(target, dest, {
           deep,
           includeTheme,
@@ -2183,16 +2314,21 @@ ${progArgsXml}
           quiz: getArg('--quiz'),
           forum: getArg('--forum'),
           discuss: getArg('--discuss'),
-        });
+        }, { onDiscoveryFailureCount: (count) => { discoveryFailures = count; } });
         if (progress) progress.finish();
 
         if (isJson) {
           console.log(JSON.stringify(result, null, 2));
         } else {
-          console.log(`\nImage extraction completed for "${result.title}"`);
+          const available = result.downloadCount + result.skippedCount;
+          const status = result.errors.length
+            ? (available ? 'Image extraction incomplete' : 'Image extraction failed')
+            : discoveryFailures ? 'Image scan incomplete' : available ? 'Image extraction completed' : 'No matching images';
+          console.log(`\n${status} for "${result.title}"`);
           console.log(`Target URL:    ${result.target}`);
-          console.log(`Saved to:      ${result.destination}`);
+          if (available) console.log(`Saved to:      ${result.destination}`);
           console.log(`Found:         ${result.totalFound} image(s)`);
+          if (discoveryFailures) console.log(`Scan steps not completed: ${discoveryFailures}`);
           console.log(`Downloaded:    ${result.downloadCount} new, ${result.skippedCount} existing`);
           if (result.errors.length > 0) {
             console.log(`Failed items:  ${result.errors.length}`);
@@ -2200,15 +2336,16 @@ ${progArgsXml}
               console.log(`  - ${err.url}: ${err.error}`);
             }
           }
-          if (result.images && result.images.length > 0) {
+          const images = (result.images ?? []).filter((img) => !img.error);
+          if (images.length > 0) {
             console.log('\nDownloaded Images:');
-            for (const img of result.images.slice(0, 15)) {
+            for (const img of images.slice(0, 15)) {
               const mod = img.module ? ` [${img.module}]` : '';
               const skip = img.skipped ? ' (cached)' : '';
               console.log(`  • ${path.basename(img.path || img.url)}${mod}${skip}`);
             }
-            if (result.images.length > 15) {
-              console.log(`  ... and ${result.images.length - 15} more`);
+            if (images.length > 15) {
+              console.log(`  ... and ${images.length - 15} more`);
             }
           }
           console.log('');
@@ -2278,6 +2415,13 @@ ${progArgsXml}
       }
 
       default: {
+        if (isJson) {
+          console.error(
+            JSON.stringify({ error: true, message: `Unknown command: ${command}` }, null, 2),
+          );
+          process.exitCode = 1;
+          return;
+        }
         console.error(`Unknown command: ${command}`);
         console.log(USAGE);
         process.exit(1);
