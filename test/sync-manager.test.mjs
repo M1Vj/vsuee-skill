@@ -1298,6 +1298,31 @@ test('buildSnapshot rejects real client partial assignments and recovers without
   });
 });
 
+test('course sync preserves the last valid snapshot across a malformed timeline timestamp', async () => {
+  await withCollectionManager(async sm => {
+    const client = collectionClient();
+    const valid = 1788753600;
+    let timestart = valid;
+    client.getTimeline = MoodleClient.prototype.getTimeline;
+    client.callAjax = async () => ({
+      events: [{ id: 71, course: { id: 10 }, name: 'Synthetic deadline', timestart }],
+    });
+    const build = () => sm.buildSnapshot({ client, courseId: 10 });
+    const baseline = await build();
+    assert.equal(baseline.timeline[0].timestart, new Date(valid * 1000).toISOString());
+    await sm.saveSnapshot(baseline);
+    const before = await fs.readFile(sm.latestFile);
+
+    timestart = 'Unknown';
+    await assert.rejects(async () => sm.saveSnapshot(await build()), /Unable to fetch the timeline with course information/);
+    assert.deepEqual(await fs.readFile(sm.latestFile), before);
+
+    timestart = valid;
+    const recovered = await build();
+    assert.deepEqual(sm.diffSnapshots(await sm.getLatestSnapshot(), recovered).changes.timelineChanged, []);
+  });
+});
+
 test('failed collection fetch does not relabel an existing snapshot under another account', async () => {
   await withCollectionManager(async sm => {
     const base = collectionBaseline();
