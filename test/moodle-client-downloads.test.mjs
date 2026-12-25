@@ -1674,6 +1674,7 @@ test('default calendar with no exportable events preserves the previous file', a
   const expected = /No exportable events were found/;
 
   await assert.rejects(client.exportCalendarIcs(existing), expected);
+  await assert.rejects(client.exportCalendarIcs(existing, { period: 'recentupcoming' }), expected);
   assert.deepEqual(await fs.readFile(existing), prior);
   await assert.rejects(client.exportCalendarIcs(path.join(freshDir, 'calendar.ics')), expected);
   await assert.rejects(fs.stat(freshDir), { code: 'ENOENT' });
