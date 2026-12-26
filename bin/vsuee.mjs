@@ -1651,7 +1651,7 @@ async function main() {
 
             if (stopped) throw new Error('Snapshot update interrupted before saving.');
 
-            const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
+            const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId, liveRefreshFailures: sm.getLiveRefreshFailures(newSnapshot) });
 
             // Save new snapshot if changes or initial or force
             if (diffResult.hasChanges || diffResult.isInitial || force) {
@@ -1725,7 +1725,7 @@ async function main() {
           }
         }
 
-        const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
+        const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId, ...(live ? { liveRefreshFailures: sm.getLiveRefreshFailures(newSnapshot) } : {}) });
 
         if (isJson) {
           const output = !live && courseId && diffResult.isInitial
@@ -1794,7 +1794,7 @@ async function main() {
               const newSnapshot = await sm.buildSnapshot({ client, includeHidden: all, courseId, baseSnapshot: oldSnapshot, requireCompleteCourses: once });
               waitingForNetwork = false;
               if (!running) return;
-              const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
+              const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId, liveRefreshFailures: sm.getLiveRefreshFailures(newSnapshot) });
 
               if (diffResult.hasChanges) {
                 console.log(`\n[ALERT ${nowStr}] Change detected in course contents!`);
@@ -1818,9 +1818,17 @@ async function main() {
                 await save(newSnapshot);
               } else if (diffResult.isInitial) {
                 await save(newSnapshot);
-                console.log(`[${nowStr}] Initial baseline snapshot saved (${newSnapshot.courseCount} courses, ${newSnapshot.totalModules} modules).`);
+                const count = diffResult.unrefreshedCourseCount || 0;
+                const notice = count ? ` ${count} course${count === 1 ? '' : 's'} could not be refreshed. Some data may be stale.` : '';
+                console.log(`[${nowStr}] Initial baseline snapshot saved (${newSnapshot.courseCount} courses, ${newSnapshot.totalModules} modules).${notice}`);
               } else {
-                console.log(`[${nowStr}] Checked ${newSnapshot.courseCount} courses (${newSnapshot.totalModules} modules). No new updates.${once ? '' : ` Next check in ${intervalMins}m.`}`);
+                const next = once ? '' : ` Next check in ${intervalMins}m.`;
+                const count = diffResult.unrefreshedCourseCount || 0;
+                if (count) {
+                  console.log(`[${nowStr}] No changes in available data. ${count} course${count === 1 ? '' : 's'} could not be refreshed. Some data may be stale.${next}`);
+                } else {
+                  console.log(`[${nowStr}] Checked ${newSnapshot.courseCount} courses (${newSnapshot.totalModules} modules). No new updates.${next}`);
+                }
               }
             });
           } catch (err) {

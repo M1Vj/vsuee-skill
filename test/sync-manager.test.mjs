@@ -1448,6 +1448,229 @@ test('timeline empty, missing, initial and duplicate identities remain compatibl
   assert.match(sm.formatDiffReport(sm.diffSnapshots(withoutTime, timelineSnapshot([]))), /Untimed/);
 });
 
+test('live refresh coverage counts attempted failures, not skipped hidden history', async () => {
+  await withCollectionManager(async sm => {
+    const base = {...collectionBaseline(), assignments: [], timeline: [], courses: [
+      {id:10, fullname:'Fictional hidden', hidden:true, stale:true, fetchError:'old unavailable', sections:[{id:1,number:0,name:'Unit',activities:[]}]},
+      {id:20, fullname:'Fictional active', sections:[]},
+    ]};
+    const client = collectionClient(base);
+    const attempts = [];
+    client.getCourseContents = async id => {
+      attempts.push(id);
+      if (id === 10) throw Error('fictional failure');
+      return {title:'Fictional active',sections:[]};
+    };
+    const active = await sm.buildSnapshot({client,baseSnapshot:base,requireCompleteCourses:true});
+    assert.deepEqual(attempts,[20]);
+    assert.equal(active.courses[0].stale,true);
+    assert.deepEqual(sm.getLiveRefreshFailures(active),[]);
+    assert.equal(Object.hasOwn(sm.diffSnapshots(base,active,{liveRefreshFailures:sm.getLiveRefreshFailures(active)}),'unrefreshedCourseCount'),false);
+    attempts.length=0;
+    const all=await sm.buildSnapshot({client,baseSnapshot:base,includeHidden:true});
+    assert.deepEqual(attempts,[10,20]);
+    assert.deepEqual(sm.getLiveRefreshFailures(all),[10]);
+    const report=sm.diffSnapshots(base,all,{liveRefreshFailures:sm.getLiveRefreshFailures(all)});
+    assert.equal(report.unrefreshedCourseCount,1);
+    assert.match(sm.formatDiffReport(report),/1 course could not be refreshed/);
+    assert.doesNotMatch(sm.formatDiffReport(report),/fictional failure|Everything is up to date/);
+    assert.equal(Object.hasOwn(sm.diffSnapshots(base,all),'unrefreshedCourseCount'),false);
+    assert.match(sm.formatDiffReport(sm.diffSnapshots(base,all),{context:'diff',savedSnapshots:true}),/Moodle was not checked/);
+    assert.equal(Object.hasOwn(sm.diffSnapshots(base,all,{courseId:20,liveRefreshFailures:sm.getLiveRefreshFailures(all)}),'unrefreshedCourseCount'),false);
+    attempts.length=0;
+    const selected=await sm.buildSnapshot({client,baseSnapshot:base,courseId:10});
+    assert.deepEqual(attempts,[10]);
+    assert.equal(sm.diffSnapshots(base,selected,{courseId:10,liveRefreshFailures:sm.getLiveRefreshFailures(selected)}).unrefreshedCourseCount,1);
+    await assert.rejects(sm.buildSnapshot({client,baseSnapshot:base,includeHidden:true,requireCompleteCourses:true}),/Unable to fetch course contents/);
+    client.getCourseContents=async()=>{throw {};};
+    const fresh=await sm.buildSnapshot({client,baseSnapshot:null,courseId:99});
+    assert.deepEqual(sm.getLiveRefreshFailures(fresh),[99]);
+    const initial=sm.diffSnapshots(null,fresh,{courseId:99,liveRefreshFailures:sm.getLiveRefreshFailures(fresh)});
+    assert.equal(initial.unrefreshedCourseCount,1);
+    assert.match(sm.formatDiffReport(initial),/1 course could not be refreshed/);
+    assert.deepEqual(sm.getLiveRefreshFailures(JSON.parse(JSON.stringify(fresh))),[]);
+  });
+});
+
+async function runRefreshCoverageCli({command,initial=false,mixed=false,healthy=false,json=false}) {
+  const home=await fs.mkdtemp(path.join(os.tmpdir(),'vsuee-refresh-coverage-'));
+  try {
+    const sm=new SyncManager({snapshotsDir:path.join(home,'.config','vsuee','snapshots')});
+    const baseline={version:1,timestamp:'2026-09-01T00:00:00.000Z',user:{id:1,fullname:'Fictional'},courseCount:2,totalModules:0,courses:[
+      {id:100,fullname:'Fictional course A',sections:[{id:1,number:0,name:'Unit',activities:[]}]},
+      {id:200,fullname:'Fictional course B',sections:[]},
+    ],assignments:[],timeline:[]};
+    if(!initial) await sm.saveSnapshot(baseline);
+    const before=initial?null:await fs.readFile(sm.latestFile);
+    const cli=new URL('../bin/vsuee.mjs',import.meta.url);
+    const client=new URL('../lib/moodle-client.mjs',import.meta.url);
+    const manager=new URL('../lib/sync-manager.mjs',import.meta.url);
+    const watch=command==='watch'||command==='monitor';
+    const args=[command,...(command==='diff'?['--live']:[]),...(json?['--json']:[]),...(watch?['--no-notify']:[]),...(mixed?['--download-new','--dest',path.join(home,'fixture-downloads')]:[])];
+    const fixtureSections=mixed?[{id:2,number:0,name:'Unit',activities:[
+      {id:7,type:'folder',name:'Fixture folder',link:'https://example.invalid/folder'},
+      {id:8,type:'resource',name:'Fixture resource',link:'https://example.invalid/resource'},
+    ]}]:[];
+    const code=[
+      "import assert from 'node:assert/strict';",
+      "import net from 'node:net';",
+      "let requests=0; const deny=()=>{requests++;throw Error('Unexpected fixture network');};",
+      "net.Socket.prototype.connect=deny; globalThis.fetch=deny;",
+      "const {MoodleClient}=await import("+JSON.stringify(client.href)+");",
+      "const {SyncManager}=await import("+JSON.stringify(manager.href)+");",
+      "MoodleClient.prototype.init=async()=>{};",
+      "MoodleClient.prototype.ensureAuthenticated=async()=>{};",
+      "MoodleClient.prototype.checkStatus=async()=>({authenticated:true,user:{id:1,fullname:'Fictional'}});",
+      "MoodleClient.prototype.getCourses=async()=>[{id:100,fullname:'Fictional course A'},{id:200,fullname:'Fictional course B'}];",
+      "MoodleClient.prototype.getCourseContents=async id=>{if(id===100){if(!"+JSON.stringify(healthy)+")throw Error('fictional-private-marker');return {title:'Fictional course A',sections:[{id:1,number:0,name:'Unit',activities:[]}]};}return {title:'Fictional course B',sections:"+JSON.stringify(fixtureSections)+"};};",
+      "MoodleClient.prototype.getAssignments=async()=>[];MoodleClient.prototype.getTimeline=async()=>[];",
+      "SyncManager.prototype.notifySystem=()=>{throw Error('Unexpected notification');};",
+      "const downloads=[]; MoodleClient.prototype.downloadResource=async (url,target)=>{downloads.push(url);if(url.endsWith('/folder'))throw Object.assign(Error('fictional-private-folder'),{code:'FOLDER_OUTPUT_NAME_COLLISION',committedFileCount:2});return {savedPath:target,size:1,skipped:false};};",
+      "process.on('beforeExit',()=>{assert.equal(requests,0);assert.deepEqual(downloads.sort(),"+JSON.stringify(mixed?['https://example.invalid/folder','https://example.invalid/resource']:[])+");});",
+      "const log=console.log; console.log=(...parts)=>{log(...parts);if("+JSON.stringify(watch)+" && /No new updates|No changes in available data|Initial baseline snapshot saved|Auto-downloaded 1 new file/.test(parts.join(' ')))process.emit('SIGTERM');};",
+      "process.argv="+JSON.stringify([process.execPath,fileURLToPath(cli),...args])+"; await import("+JSON.stringify(cli.href)+");",
+    ].join('\n');
+    const env={HOME:home,USERPROFILE:home,VSUEE_SKIP_LIVE:'1'};
+    for(const key of ['PATH','Path','SystemRoot','ComSpec','TEMP','TMP','TMPDIR'])if(process.env[key]!==undefined)env[key]=process.env[key];
+    const result=spawnSync(process.execPath,['--input-type=module','--eval',code],{env,encoding:'utf8',timeout:10000});
+    assert.ifError(result.error);assert.equal(result.signal,null,result.stderr);assert.equal(result.status,0,result.stderr);
+    assert.doesNotMatch(result.stderr,/fictional-private-|Unexpected fixture network|Unexpected notification|AssertionError/);
+    assert.doesNotMatch(result.stdout,/fictional-private-marker/);
+    if(!json)assert.doesNotMatch(result.stdout,/fictional-private-/);
+    if(watch)assert.match(result.stdout,/Watcher stopped by user/);
+    if(initial||mixed)assert.equal((await sm.getLatestSnapshot()).courseCount,2);
+    else assert.deepEqual(await fs.readFile(sm.latestFile),before);
+    return result;
+  } finally {await fs.rm(home,{recursive:true,force:true});}
+}
+
+for(const [command,initial,json] of [['watch',false,false],['monitor',true,false],['sync',false,true],['diff',false,true]]){
+  test(command+' discloses failed refresh on '+(initial?'initial':'unchanged')+' live data',async()=>{
+    const result=await runRefreshCoverageCli({command,initial,json});
+    if(json){const report=JSON.parse(result.stdout);assert.equal(report.hasChanges,false);assert.equal(report.unrefreshedCourseCount,1);}
+    else {assert.match(result.stdout,/1 course could not be refreshed/);assert.doesNotMatch(result.stdout,/No new updates|Checked 2 courses/);}
+  });
+}
+
+test('ordinary healthy watcher wording and JSON remain unchanged',async()=>{
+  const text=await runRefreshCoverageCli({command:'watch',healthy:true});
+  assert.match(text.stdout,/Checked 2 courses \(0 modules\)\. No new updates/);
+  assert.doesNotMatch(text.stdout,/could not be refreshed/);
+  const json=JSON.parse((await runRefreshCoverageCli({command:'sync',healthy:true,json:true})).stdout);
+  assert.equal(json.hasChanges,false);
+  assert.equal(Object.hasOwn(json,'unrefreshedCourseCount'),false);
+});
+
+test('incomplete course coverage and partial folder transfer are separate, with healthy resource retained',async()=>{
+  const text=await runRefreshCoverageCli({command:'sync',mixed:true});
+  assert.match(text.stdout,/1 course could not be refreshed/);
+  assert.match(text.stdout,/Auto-downloaded 1 new file\(s\)/);
+  assert.match(text.stderr,/1 course (?:file|folder)/);
+  const json=JSON.parse((await runRefreshCoverageCli({command:'sync',mixed:true,json:true})).stdout);
+  assert.equal(json.hasChanges,true);assert.equal(json.unrefreshedCourseCount,1);
+  assert.equal(json.autoDownload.downloaded,1);
+  const folder=json.autoDownload.files.find(f=>f.module==='Fixture folder');
+  const resource=json.autoDownload.files.find(f=>f.module==='Fixture resource');
+  assert.equal(folder.error,'fictional-private-folder');assert.equal(resource.skipped,false);
+});
+
+for (const command of ['watch', 'monitor']) {
+  test(command + ' repeats partial refresh, notifies only healthy change, and saves readable data', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-recurring-refresh-'));
+    try {
+      const sm = new SyncManager({ snapshotsDir: path.join(home, '.config', 'vsuee', 'snapshots') });
+      const historical = { id: 31, type: 'resource', name: 'Retained fixture', link: 'https://example.invalid/retained' };
+      const added = { id: 41, type: 'resource', name: 'New healthy fixture', link: 'https://example.invalid/new' };
+      const baseline = { version: 1, timestamp: '2026-09-01T00:00:00.000Z', user: { id: 1, fullname: 'Fictional' }, courseCount: 2, totalModules: 1,
+        courses: [
+          { id: 100, fullname: 'Fictional failed course', sections: [{ id: 1, number: 0, name: 'Unit', activities: [historical] }] },
+          { id: 200, fullname: 'Fictional healthy course', sections: [{ id: 2, number: 0, name: 'Unit', activities: [] }] },
+        ], assignments: [], timeline: [] };
+      await sm.saveSnapshot(baseline);
+      const before = await fs.readFile(sm.latestFile);
+      const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+      const client = new URL('../lib/moodle-client.mjs', import.meta.url);
+      const manager = new URL('../lib/sync-manager.mjs', import.meta.url);
+
+      function run(args) {
+        const recurring = args[0] !== 'diff';
+        const code = [
+          "import { writeSync } from 'node:fs'; import net from 'node:net'; import assert from 'node:assert/strict';",
+          "const attempts=[], notifications=[], downloadRequests=[]; let external=0, inits=0, auths=0, catalog=0, statuses=0, assignments=0, timelines=0, downloads=0, transfers=0, saves=0, polls=0;",
+          "const deny=()=>{external++;throw Error('Unexpected fixture network');}; globalThis.fetch=deny; net.Socket.prototype.connect=deny;",
+          "const {MoodleClient}=await import("+JSON.stringify(client.href)+");",
+          "const {SyncManager}=await import("+JSON.stringify(manager.href)+");",
+          "MoodleClient.prototype.init=async function(){inits++;this.baseUrl='https://example.invalid';};",
+          "MoodleClient.prototype.ensureAuthenticated=async()=>{auths++;};",
+          "MoodleClient.prototype.checkStatus=async()=>{statuses++;return {authenticated:true,user:{id:1,fullname:'Fictional'}};};",
+          "MoodleClient.prototype.getCourses=async()=>{catalog++;return [{id:100,fullname:'Fictional failed course'},{id:200,fullname:'Fictional healthy course'}];};",
+          "MoodleClient.prototype.getCourseContents=async id=>{attempts.push(id); if(id===100)throw Error('fictional-private-refresh'); if(id!==200)throw Error('Unexpected course'); return {title:'Fictional healthy course',sections:[{id:2,number:0,name:'Unit',activities:["+JSON.stringify(added)+"]}]};};",
+          "MoodleClient.prototype.getAssignments=async()=>{assignments++;return [];}; MoodleClient.prototype.getTimeline=async()=>{timelines++;return [];};",
+          "SyncManager.prototype.notifySystem=(title,message)=>{notifications.push([title,message]);};",
+          "SyncManager.prototype.autoDownloadNewMaterials=async(client,report,dest)=>{downloads++; const ids=report.changes.modulesAdded.map(module=>module.id); downloadRequests.push({ids,dest}); assert.equal("+JSON.stringify(args.includes('--download-new'))+",true); assert.equal(report.hasChanges,true); assert.equal(report.unrefreshedCourseCount,1); assert.deepEqual(ids,[41]); assert.equal(dest,"+JSON.stringify(path.join(home,'fixture-downloads'))+"); return {downloaded:1,files:[{module:'New healthy fixture',course:'Fictional healthy course',path:dest+'/synthetic.bin',size:1,skipped:false,isUpdate:false}]};};",
+          "MoodleClient.prototype.downloadResource=async()=>{transfers++;throw Error('Unexpected resource transfer');};",
+          "const writer=SyncManager.prototype.withSnapshotWriter; SyncManager.prototype.withSnapshotWriter=function(run){return writer.call(this,save=>run(async snapshot=>{const result=await save(snapshot);saves++;return result;}));};",
+          "const schedule=globalThis.setTimeout; if("+JSON.stringify(recurring)+")globalThis.setTimeout=(fn,delay,...args)=>{if(delay===60000){polls++;if(polls>1)throw Error('Unexpected third poll');return schedule(fn,0,...args);}return schedule(fn,delay,...args);};",
+          "const log=console.log; console.log=(...parts)=>{log(...parts);if("+JSON.stringify(recurring)+" && /No changes in available data/.test(parts.join(' ')))process.emit('SIGTERM');};",
+          "process.once('exit',()=>writeSync(2,'\\nREFRESH_WITNESS '+JSON.stringify({attempts,notifications,external,inits,auths,catalog,statuses,assignments,timelines,downloads,transfers,downloadRequests,saves,polls})+'\\n'));",
+          "process.argv="+JSON.stringify([process.execPath,fileURLToPath(cli),...args])+"; await import("+JSON.stringify(cli.href)+");",
+        ].join('\n');
+        const env = { HOME: home, USERPROFILE: home, TMPDIR: home, VSUEE_SKIP_LIVE: '1' };
+        for (const key of ['PATH', 'Path', 'SystemRoot', 'ComSpec']) if (process.env[key] !== undefined) env[key] = process.env[key];
+        const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code], { cwd: home, env, encoding: 'utf8', timeout: 10000 });
+        assert.ifError(result.error);
+        assert.equal(result.signal, null, result.stderr);
+        assert.equal(result.status, 0, result.stderr);
+        const receipts = [...result.stderr.matchAll(/^REFRESH_WITNESS (.+)$/gm)];
+        assert.equal(receipts.length, 1, result.stderr);
+        assert.equal(result.stderr.replace(/^REFRESH_WITNESS .+$/gm, '').trim(), '');
+        assert.doesNotMatch(result.stdout, /fictional-private-refresh|Unexpected fixture network|Unexpected download/);
+        return { stdout: result.stdout, receipt: JSON.parse(receipts[0][1]) };
+      }
+
+      const fixtureDest = path.join(home, 'fixture-downloads');
+      const withDownload = command === 'watch';
+      const live = run([command, '--interval=1', '--notify', ...(withDownload ? ['--download-new', '--dest', fixtureDest] : [])]);
+      assert.match(live.stdout, /Change detected in course contents!/);
+      assert.match(live.stdout, /New healthy fixture/);
+      assert.equal((live.stdout.match(/1 course could not be refreshed/g) || []).length, 2);
+      assert.match(live.stdout, /No changes in available data/);
+      assert.match(live.stdout, /Watcher stopped by user/);
+      assert.doesNotMatch(live.stdout, /No new updates|Everything is up to date/);
+      if (withDownload) {
+        assert.equal((live.stdout.match(/Auto-downloaded 1 new file\(s\)/g) || []).length, 1);
+      } else {
+        assert.doesNotMatch(live.stdout, /Auto-downloaded/);
+      }
+      await assert.rejects(fs.stat(fixtureDest), { code: 'ENOENT' });
+      assert.deepEqual(live.receipt, {
+        attempts: [100, 200, 100, 200], notifications: [['VSUEE Course Update', '1 new update(s) detected in your courses!']],
+        external: 0, inits: 1, auths: 2, catalog: 2, statuses: 2, assignments: 2, timelines: 2, downloads: withDownload ? 1 : 0, transfers: 0, downloadRequests: withDownload ? [{ ids: [41], dest: fixtureDest }] : [], saves: 1, polls: 1,
+      });
+      const latest = await sm.getLatestSnapshot();
+      assert.equal(latest.courseCount, 2);
+      assert.equal(latest.courses.find(course => course.id === 100).stale, true);
+      assert.deepEqual(latest.courses.find(course => course.id === 100).sections, baseline.courses[0].sections);
+      assert.deepEqual(latest.courses.find(course => course.id === 200).sections.flatMap(section => section.activities.map(activity => activity.id)), [41]);
+      assert.equal(Object.hasOwn(latest, 'unrefreshedCourseCount'), false);
+      assert.deepEqual(await fs.readFile(sm.previousFile), before);
+      const persisted = await fs.readFile(sm.latestFile);
+
+      const saved = run(['diff', '--json']);
+      const report = JSON.parse(saved.stdout);
+      assert.equal(report.hasChanges, true);
+      assert.deepEqual(report.changes.modulesAdded.map(module => module.id), [41]);
+      assert.equal(Object.hasOwn(report, 'unrefreshedCourseCount'), false);
+      assert.deepEqual(saved.receipt, {
+        attempts: [], notifications: [], external: 0, inits: 0, auths: 0, catalog: 0, statuses: 0, assignments: 0, timelines: 0, downloads: 0, transfers: 0, downloadRequests: [], saves: 0, polls: 0,
+      });
+      assert.deepEqual(await fs.readFile(sm.latestFile), persisted);
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+}
+
 for (const command of ['sync', 'watch', 'monitor']) {
   for (const failure of command === 'sync' ? [null, 'timeline'] : [null, 'timeline', 'course']) {
     test(`${command} real CLI ${failure ? 'preserves on failed ' + failure + ' fetch' : 'persists timeline-only disappearance and does not repeat'}`, async () => {
