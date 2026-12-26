@@ -15,7 +15,7 @@ Engineered for students, researchers, and autonomous coding agents (Gemini CLI, 
 
 - ⚡ **Direct HTTP/AJAX Engine**: Sub-second queries for courses, assignments, quizzes, and forum threads without heavy browser rendering overhead.
 - 🔄 **Intelligent Snapshot Diffing**: Detects newly uploaded lecture notes, unhidden exam topics, and moved deadlines with surgical change reporting (`vsuee sync`, `vsuee diff`).
-- 📅 **RFC 5545 iCalendar Export**: Exports all course deadlines and quiz windows into standard `.ics` files with 24-hour `VALARM` notifications for Apple Calendar, Google Calendar, and Microsoft Outlook.
+- 📅 **RFC 5545 iCalendar Export**: Exports available course deadlines and quiz windows into standard `.ics` files with 24-hour `VALARM` notifications for Apple Calendar, Google Calendar, and Microsoft Outlook.
 - 🚀 **Parallel Batch Downloads**: High-speed concurrent downloads with bounded worker pools, progress indicators, MIME type detection, and incremental deduplication.
 - 🔐 **Encrypted Password Storage**. Encrypts the saved password in `~/.config/vsuee/session.json` using AES-256-GCM and a separate local keyfile. Supports background re-authentication on 6-hour sliding window timeouts.
 - 📸 **Targeted Visual Proof**: Playwright fallback to capture crisp element screenshots (`--selector`) or full-page captures for quiz timers, submission tables, and grades.
@@ -48,7 +48,7 @@ Engineered for students, researchers, and autonomous coding agents (Gemini CLI, 
 
 ### Prerequisites
 - Node.js >= 18.0.0
-- (Optional) `playwright` for browser mode / screenshot capture
+- Optional browser mode and screenshots need the `playwright` package and its matching Chromium binary. HTTP-only commands need neither.
 
 ### Universal Installation (macOS, Linux, Windows)
 
@@ -80,11 +80,16 @@ ln -sf "$(pwd)/bin/vsuee.mjs" ~/.local/bin/vsuee
 npm install -g .
 ```
 
-To enable browser-based screenshots and interactive login fallback:
+### Optional browser setup
+
+Use a Node.js version supported by the installed Playwright release. For Global Link or Direct Symlink, run these from the VSUEE checkout. For Global npm Package Install, run them from the directory where you’ll use `vsuee`:
 
 ```bash
-npm install playwright
+npm install --no-save playwright
+npx playwright install chromium
 ```
+
+`--no-save` leaves your dependency manifest and lockfile unchanged, but installs into `node_modules`. The second command downloads Chromium without signing in to the portal. If multiple Playwright copies are installed, VSUEE checks its own module paths and known global locations before the current directory. Use the CLI from the first loadable copy that provides Chromium, not a later copy. For example, if the selected package is `/opt/homebrew/lib/node_modules/playwright`, use `node /opt/homebrew/lib/node_modules/playwright/cli.js install chromium`. VSUEE does not try another copy if browser launch fails. Install and launch as the same OS user and, if you set `PLAYWRIGHT_BROWSERS_PATH`, use the same value for both.
 
 ---
 
@@ -111,10 +116,9 @@ vsuee courses
 
 # View upcoming deadlines and timeline events
 vsuee timeline
-
-# Export upcoming deadlines to Apple/Google Calendar (.ics)
-vsuee calendar --export
 ```
+
+To export your deadlines as `.ics`, follow the [private calendar export and import steps](#2-exporting-deadlines-to-apple-or-google-calendar).
 
 ### 3. Check for New Updates
 
@@ -292,13 +296,30 @@ failed file. To keep the retry separate from existing downloads, add
 If the change report includes the file link you need, you can use it instead.
 
 ### 2. Exporting Deadlines to Apple or Google Calendar
-```bash
-# Export all upcoming course deadlines and quiz windows to .ics
-vsuee calendar --export ~/Downloads/vsuee_calendar.ics
+The macOS example exports into a new private folder inside Downloads, leaving earlier exports untouched. It opens the new file only if the export succeeds and the file contains this exporter’s exact `BEGIN:VEVENT` line. That check blocks empty exports, but it does not validate the file or confirm every deadline was exported. An empty export might mean there are no deadlines or that the exporter couldn’t read Moodle. Check the portal before assuming there are no deadlines. On other systems, export to a new file in a private folder and confirm it contains the expected events before importing it. Replacing an existing file can retain its permissions.
 
-# Open directly on macOS to import into Apple Calendar
-open ~/Downloads/vsuee_calendar.ics
+```bash
+(
+  export_dir=$(mktemp -d "$HOME/Downloads/vsuee-calendar.XXXXXX") || exit
+  calendar="$export_dir/vsuee_calendar.ics"
+  vsuee calendar --export "$calendar" || exit
+  if ! LC_ALL=C grep -Eq "^BEGIN:VEVENT$(printf '\r')?$" "$calendar"; then
+    printf '%s\n' 'Could not confirm any calendar events. Nothing was opened.' >&2
+    exit 1
+  fi
+  open "$calendar"
+)
 ```
+
+Save exported `.ics` files in a private folder and import them into a private calendar.
+Some event descriptions can include assignment links, submission status, or
+grades. `--no-assignments` skips entries from the separate assignment list.
+Moodle timeline entries can still include assignment links, and existing Moodle
+event descriptions are preserved.
+
+A [Google Calendar import is a snapshot](https://support.google.com/calendar/answer/37118),
+not a live sync. Generated event end times are placeholders; use the official
+timetable to check class or exam clashes.
 
 ### 3. Downloading Course Materials for Offline Study
 ```bash
