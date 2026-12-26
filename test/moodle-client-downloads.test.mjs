@@ -3195,17 +3195,19 @@ for (const initial of ['fresh', 'existing']) {
   });
 }
 
-test('explicit populated calendar period still writes a calendar component', async (t) => {
+test('explicit populated native calendar still writes a calendar component', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-explicit-populated-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const client = new MoodleClient({ baseUrl: 'https://fixture.invalid' });
-  client.getTimeline = async () => [{ id: 41, name: 'Fictional deadline', timestart: '2026-12-12T04:00:00Z' }];
-  client.getAssignments = async () => [];
+  const nativeRequests = [];
+  const client = calendarDiagnosticClient({ nativeBody: diagnosticGoodCalendar, nativeRequests });
   const dest = path.join(dir, 'calendar.ics');
 
   const receipt = await client.exportCalendarIcs(dest, { period: 'monthnow' });
   assert.equal(receipt.eventCount, 1);
-  assert.match(await fs.readFile(dest, 'utf8'), /BEGIN:VEVENT/);
+  const content = await fs.readFile(dest, 'utf8');
+  assert.match(content, /BEGIN:VEVENT/);
+  assert.match(content, /SUMMARY:Native sample/);
+  assert.deepEqual(nativeRequests, ['monthnow']);
 });
 
 const emptyCalendarPrivateMarker = 'FICTIONAL_PRIVATE_DETAIL';
@@ -3236,7 +3238,7 @@ for (const [scenario, overrides, expected] of [
   });
 }
 
-test('explicit calendar still exports one good fallback event after a failed read', async (t) => {
+test('default calendar still exports one good fallback event after a failed read', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-fallback-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const dest = path.join(dir, 'good.ics');
@@ -3246,7 +3248,7 @@ test('explicit calendar still exports one good fallback event after a failed rea
     getTimeline: async () => [{ id: 81, name: 'Fictional retained event', timestart: '2026-12-12T04:00:00Z' }],
     getAssignments: async () => [],
   };
-  const receipt = await MoodleClient.prototype.exportCalendarIcs.call(client, dest, { period: 'monthnow' });
+  const receipt = await MoodleClient.prototype.exportCalendarIcs.call(client, dest, { period: 'recentupcoming' });
   assert.equal(receipt.eventCount, 1);
   assert.deepEqual((await fs.readFile(dest, 'utf8')).split(/\r?\n/).filter((line) => line.startsWith('SUMMARY:')),
     ['SUMMARY:Fictional retained event']);
@@ -3302,19 +3304,19 @@ test('invalid textual assignment date leaves the valid same-ID leap-day event av
     .replace('</table>', diagnosticGoodAssignment.replace('<table>', '')
       .replace('2026-12-12T04:00:00Z', '29 February 2024, 10:00 AM GMT'));
   const client = calendarDiagnosticClient({ assignments: { 2: body } });
-  const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+  const result = await client.exportCalendarIcs(dest, { period: 'recentupcoming', courseId: 2 });
   const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
   assert.equal(result.eventCount, 1);
   assert.deepEqual(lines.filter((line) => line.startsWith('DTSTART:')), ['DTSTART:20240229T100000Z']);
 });
 
-test('explicit month retains valid source day when an offset crosses UTC midnight', async (t) => {
+test('default calendar retains valid source day when an offset crosses UTC midnight', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-date-offset-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const dest = path.join(dir, 'out.ics');
   const body = diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '2026-02-28T23:00:00-02:00');
   const client = calendarDiagnosticClient({ assignments: { 2: body } });
-  const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+  const result = await client.exportCalendarIcs(dest, { period: 'recentupcoming', courseId: 2 });
   const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
   assert.equal(result.eventCount, 1);
   assert.deepEqual(lines.filter((line) => line.startsWith('DTSTART:')), ['DTSTART:20260301T010000Z']);
@@ -3353,7 +3355,7 @@ test('yearless Moodle date retains the valid same-ID deadline', async (t) => {
     .replace('</table>', diagnosticGoodAssignment.replace('<table>', '')
       .replace('2026-12-12T04:00:00Z', '7 September, 12:00 PM GMT'));
   const client = calendarDiagnosticClient({ assignments: { 2: body } });
-  const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+  const result = await client.exportCalendarIcs(dest, { period: 'recentupcoming', courseId: 2 });
   const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
   assert.equal(result.eventCount, 1);
   const starts = lines.filter((line) => line.startsWith('DTSTART:'));
@@ -3371,7 +3373,7 @@ for (const [label, value, suffix] of [
     const dest = path.join(dir, 'out.ics');
     const body = diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', value === 'Sept 10' ? value + ' GMT' : value);
     const client = calendarDiagnosticClient({ assignments: { 2: body } });
-    const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+    const result = await client.exportCalendarIcs(dest, { period: 'recentupcoming', courseId: 2 });
     assert.equal(result.eventCount, 1);
     const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
     assert.deepEqual(lines.filter((line) => line.startsWith('DTSTART:')), [
@@ -3396,7 +3398,7 @@ for (const [value, expected] of [
     const dest = path.join(dir, 'out.ics');
     const body = diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', value);
     const client = calendarDiagnosticClient({ assignments: { 2: body } });
-    const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+    const result = await client.exportCalendarIcs(dest, { period: 'recentupcoming', courseId: 2 });
     assert.equal(result.eventCount, 1);
     const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
     assert.deepEqual(lines.filter((line) => line.startsWith('DTSTART:')), [expected]);
@@ -3449,18 +3451,19 @@ for (const [label, options, expected] of [
   }, 'SUMMARY:Native sample'],
   ['good native event despite fallback failure', { nativeBody: diagnosticGoodCalendar, failedTimeline: true }, 'SUMMARY:Native sample'],
 ]) {
-  test('explicit month uses real reader boundaries: ' + label, async (t) => {
+  test('calendar preserves viable reader result: ' + label, async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-reader-'));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));
     const dest = path.join(dir, 'output.ics');
     const nativeRequests = [];
     const client = calendarDiagnosticClient({ ...options, nativeRequests });
-    const receipt = await client.exportCalendarIcs(dest, { period: 'monthnow' });
+    const period = options.nativeBody === undefined ? 'recentupcoming' : 'monthnow';
+    const receipt = await client.exportCalendarIcs(dest, { period });
     const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
     assert.equal(receipt.eventCount, 1);
     assert.equal(lines.filter((line) => line === 'BEGIN:VEVENT').length, 1);
     assert.deepEqual(lines.filter((line) => line.startsWith('SUMMARY:')), [expected]);
-    assert.deepEqual(nativeRequests, options.nativeBody === undefined ? [] : ['monthnow']);
+    assert.deepEqual(nativeRequests, options.nativeBody === undefined ? [] : [period]);
   });
 }
 
@@ -3504,7 +3507,7 @@ test('course-scoped timeline salvages a usable sibling beside malformed course d
       { ...scopedTimelineEvent, course: { id: 2, fullname: 'Selected course' } },
     ],
   });
-  const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+  const result = await client.exportCalendarIcs(dest, { period: 'recentupcoming', courseId: 2 });
   assert.equal(result.eventCount, 1);
   const resultText = await fs.readFile(dest, 'utf8');
   assert.match(resultText, /SUMMARY:\[Selected course\] Fictional scoped event/);
@@ -3524,6 +3527,108 @@ test('calendar without a version salvages a usable native event and reports malf
   assert.deepEqual(lines.filter(line => line.startsWith('SUMMARY:')), ['SUMMARY:Native sample']);
 });
 
+for (const period of ['monthnow', 'weeknext', 'custom']) {
+  test('explicit-window export preserves old and fresh paths without verified bounds: ' + period, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-period-no-bounds-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const old = path.join(dir, 'previous.ics');
+    const fresh = path.join(dir, 'never-created', 'calendar.ics');
+    const original = Buffer.from('fictional saved calendar');
+    await fs.writeFile(old, original);
+    const nativeRequests = [];
+    const client = calendarDiagnosticClient({
+      nativeBody: diagnosticEmptyCalendar, nativeRequests,
+      assignments: { 2: diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '2099-01-02T12:00:00Z') },
+    });
+    for (const dest of [old, fresh]) {
+      await assert.rejects(client.exportCalendarIcs(dest, { period, courseId: 2 }), /could not verify the requested period/);
+    }
+    assert.deepEqual(await fs.readFile(old), original);
+    await assert.rejects(fs.stat(path.dirname(fresh)), { code: 'ENOENT' });
+    assert.deepEqual(nativeRequests, [period, period]);
+  });
+}
+
+test('explicit-window export keeps native events and reports omitted fallback', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-period-native-only-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, 'output.ics');
+  const client = calendarDiagnosticClient({
+    nativeBody: diagnosticGoodCalendar.replace('SUMMARY:Native sample', 'SUMMARY:Native sample\r\nCATEGORIES:Course 2'),
+    assignments: { 2: diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '2099-01-02T12:00:00Z') },
+  });
+  const receipt = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+  const content = await fs.readFile(dest, 'utf8');
+  assert.equal(receipt.eventCount, 1);
+  assert.equal(receipt.omittedUnverifiedPeriodFallbackEvents, 1);
+  assert.match(content, /SUMMARY:Native sample/);
+  assert.doesNotMatch(content, /Surviving task/);
+});
+
+test('explicit-window export leaves default fallback unchanged', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-period-default-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, 'default.ics');
+  for (const options of [{}, { period: 'recentupcoming' }]) {
+    const client = calendarDiagnosticClient({ nativeBody: diagnosticEmptyCalendar,
+      assignments: { 2: diagnosticGoodAssignment } });
+    const receipt = await client.exportCalendarIcs(dest, { ...options, courseId: 2 });
+    assert.equal(receipt.eventCount, 1);
+    assert.equal(receipt.omittedUnverifiedPeriodFallbackEvents, undefined);
+    assert.match(await fs.readFile(dest, 'utf8'), /Surviving task Due/);
+  }
+});
+
+test('explicit-window CLI keeps omission warning separate from JSON', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-period-cli-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const setup = `
+    import { MoodleClient } from './lib/moodle-client.mjs';
+    globalThis.fetch = () => { throw new Error('Unexpected external fetch'); };
+    const original = MoodleClient.prototype.exportCalendarIcs;
+    MoodleClient.prototype.exportCalendarIcs = (dest, opt) => original.call({
+      sesskey: 'fictional', baseUrl: 'https://fixture.invalid',
+      fetchWithAuth: async () => ({ ok: true, text: async () => dest.includes('no-native')
+        ? ${JSON.stringify(diagnosticEmptyCalendar)} : ${JSON.stringify(diagnosticGoodCalendar)} }),
+      getTimeline: async () => [{ id: 99, name: 'Outside fallback fixture', timestart: '2099-01-02T12:00:00Z' }],
+      getAssignments: async () => [],
+    }, dest, opt);
+    const defaultRun = process.argv[1].includes('default-human');
+    process.argv = [process.execPath, 'bin/vsuee.mjs', 'calendar',
+      ...(defaultRun ? [] : ['--period', 'monthnow']), '--no-assignments', '--export', ...process.argv.slice(1)];
+    await import('./bin/vsuee.mjs');
+  `;
+  const human = runVsueeCliFixture(dir, setup, [path.join(dir, 'human.ics')]);
+  assert.equal(human.status, 0, human.stderr);
+  assert.match(human.stderr, /Fallback events were omitted because the client could not verify the requested period/);
+  assert.match(human.stdout, /^ Source:\s+Moodle iCal Export$/m);
+  assert.doesNotMatch(human.stdout, /Synthesized Schedule/);
+  const standard = runVsueeCliFixture(dir, setup, [path.join(dir, 'default-human.ics')]);
+  assert.equal(standard.status, 0, standard.stderr);
+  assert.match(standard.stdout, /^ Source:\s+Moodle iCal Export \+ Synthesized Schedule$/m);
+  const file = path.join(dir, 'machine.ics');
+  const json = runVsueeCliFixture(dir, setup, [file, '--json']);
+  assert.equal(json.status, 0, json.stderr);
+  assert.equal(json.stderr, '');
+  const receipt = JSON.parse(json.stdout);
+  assert.equal(receipt.eventCount, 1);
+  assert.equal(receipt.omittedUnverifiedPeriodFallbackEvents, 1);
+  const content = await fs.readFile(file, 'utf8');
+  assert.match(content, /SUMMARY:Native sample/);
+  assert.doesNotMatch(content, /Outside fallback fixture/);
+  const prior = path.join(dir, 'no-native.ics');
+  const saved = Buffer.from('fictional saved calendar');
+  await fs.writeFile(prior, saved);
+  const failed = runVsueeCliFixture(dir, setup, [prior, '--json']);
+  assert.equal(failed.status, 1);
+  assert.equal(failed.stdout, '');
+  const error = JSON.parse(failed.stderr);
+  assert.equal(error.error, true);
+  assert.match(error.message, /The export was not written/);
+  assert.match(error.message, /Check the period in Moodle/);
+  assert.deepEqual(await fs.readFile(prior), saved);
+});
+
 const assignmentNoTopic = diagnosticGoodAssignment.replace('<td>Topic</td>', '');
 for (const [label, input, expected] of [
   ['dashboard fallback', { dashboardBody: '<html><a href="/course/view.php?id=2">Dashboard Course</a></html>',
@@ -3540,7 +3645,7 @@ for (const [label, input, expected] of [
     assignments: { 1: 'reject', 2: assignmentNoTopic } }, 'SUMMARY:[Second] Surviving task Due'],
   ['malformed timeline row', { timelineRows: [null, { id: 44, name: 'Good timeline event', timestart: 1797048000 }] }, 'SUMMARY:Good timeline event'],
 ]) {
-  test('explicit month preserves a good calendar source: ' + label, async (t) => {
+  test('default period preserves a good calendar source: ' + label, async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-good-source-'));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));
     const dest = path.join(dir, 'out.ics');
@@ -3553,7 +3658,7 @@ for (const [label, input, expected] of [
       }
       return ajax(method, ...args);
     };
-    const result = await client.exportCalendarIcs(dest, { period: 'monthnow' });
+    const result = await client.exportCalendarIcs(dest, { period: 'recentupcoming' });
     assert.equal(result.eventCount, 1);
     const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
     assert.deepEqual(lines.filter((line) => line.startsWith('SUMMARY:')), [expected]);
@@ -3664,7 +3769,7 @@ test('calendar keeps the valid same-ID sibling after a truncated due row', async
     + privateMarker + '</a></td></tr>';
   const body = diagnosticGoodAssignment.replace('<table>', '<table>' + truncated);
   const client = calendarDiagnosticClient({ assignments: { 2: body } });
-  const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+  const result = await client.exportCalendarIcs(dest, { period: 'recentupcoming', courseId: 2 });
   const ics = await fs.readFile(dest, 'utf8');
   const lines = ics.split(/\r?\n/);
   assert.equal(result.eventCount, 1);
