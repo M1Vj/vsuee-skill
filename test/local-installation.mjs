@@ -110,7 +110,29 @@ export async function verifyLocalInstallation(packagePathArgument) {
         if (!stdout.includes("vsuee <command> [options]")) {
             throw new Error("Installed vsuee command did not print its expected usage.");
         }
+        // The unknown-command path initializes the local session directory.
+        // Give the packaged launcher an empty home and no inherited VSUEE/Node configuration.
+        const scratchHome = await mkdtemp(join(installationDirectory, ".cli-home-"));
+        const allowed = new Set(["PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"]);
+        const scratchEnvironment = Object.fromEntries(
+            Object.entries(process.env).filter(([key]) => allowed.has(key.toUpperCase())),
+        );
+        const scratchOptions = {
+            cwd: installationDirectory,
+            timeout: 10_000,
+            env: { ...scratchEnvironment, HOME: scratchHome, USERPROFILE: scratchHome },
+        };
+        const unknownCommand = process.platform === "win32"
+            ? execFileAsync("cmd.exe", ["/d", "/s", "/c", "node_modules\\.bin\\vsuee.cmd dff --json"], scratchOptions)
+            : execFileAsync(join(installationDirectory, "node_modules", ".bin", "vsuee"), ["dff", "--json"], scratchOptions);
+        const failure = await unknownCommand.then(() => null, (error) => error);
+        const expected = JSON.stringify({ error: true, message: "Unknown command: dff" }, null, 2);
+        if (failure?.code !== 1 || failure.stdout !== "" || failure.stderr?.trimEnd() !== expected) {
+            throw new Error("Installed vsuee did not return its expected unknown-command JSON.");
+        }
+
         process.stdout.write(stdout);
+        process.stdout.write("Installed vsuee unknown-command JSON contract passed.\n");
     } finally {
         await rm(installationDirectory, {
             recursive: true,

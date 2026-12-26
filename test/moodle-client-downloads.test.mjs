@@ -79,6 +79,234 @@ test('MoodleClient extractImagesFromHtml extracts lazy-loaded, srcset, and conte
   assert.ok(contentImages.some(i => i.url.includes('full_graph.svg')));
 });
 
+const emptyFolderBase = 'https://example.invalid/moodle';
+const emptyFolderUrl = emptyFolderBase + '/mod/folder/view.php?id=7';
+const emptyFolderTree = (children = '') => '<div class="box generalbox pt-0 pb-3 foldertree"><div id="folder_tree0" class="filemanager"><ul><li><div class="fp-filename-icon"><span class="fp-icon"><img class="icon" src="/pix/f/folder.svg" alt=""></span><span class="fp-filename">.</span></div>' + children + '</li></ul></div></div>';
+const makeEmptyFolderFixture = async (t, html, effective = emptyFolderUrl) => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(),'vsuee-empty-check-'));
+  t.after(() => fs.rm(temp,{recursive:true,force:true}));
+  const client = new MoodleClient();
+  client.baseUrl = emptyFolderBase;
+  const seen=[];
+  client.fetchWithAuth = async u => {
+    seen.push(u);
+    assert.equal(u,emptyFolderUrl);
+    const r=new Response(html, {headers:{'content-type':'text/html'}});
+    Object.defineProperty(r,'url',{value:effective});
+    return r;
+  };
+  return { client, dest:path.join(temp,'folder'),seen };
+};
+for (const preexisting of [false,true]) test('accepts a real empty tree; existing directory='+preexisting, async t => {
+  const {client,dest,seen}=await makeEmptyFolderFixture(t,emptyFolderTree());
+  if(preexisting){await fs.mkdir(dest); await fs.writeFile(path.join(dest,'keep.txt'),'keep');}
+  const r=await client.downloadModule(emptyFolderUrl,dest,{force:true});
+  assert.deepEqual({isFolder:r.isFolder, skipped:r.skipped, fileCount:r.fileCount, size:r.size},{isFolder:true,skipped:false,fileCount:0,size:0});
+  assert.deepEqual(seen, [emptyFolderUrl]); assert.deepEqual(await fs.readdir(dest),preexisting?['keep.txt']:[]);
+});
+for(const [label,html,effective] of [
+  ['commented empty marker', '<!--' + emptyFolderTree() + '-->', emptyFolderUrl],
+  ['inert template marker', '<template>' + emptyFolderTree() + '</template>', emptyFolderUrl],
+  ['nested inert template marker', '<template><template></template>' + emptyFolderTree() + '</template>', emptyFolderUrl],
+  ['inert textarea tree', '<textarea>' + emptyFolderTree() + '</textarea>', emptyFolderUrl],
+  ['empty tree in quoted attribute', '<div data-fixture="' + emptyFolderTree().replaceAll('"', "'") + '"></div>', emptyFolderUrl],
+  ['foldertree class only in data attribute', emptyFolderTree().replace('class="box generalbox pt-0 pb-3 foldertree"', `data-note=' class="foldertree"'`), emptyFolderUrl],
+  ['folder tree manager id only in data attribute', emptyFolderTree().replace('id="folder_tree0"', `data-note=' id="folder_tree0"'`), emptyFolderUrl],
+  ['absent final folder URL', emptyFolderTree(), ''],
+  ['redirect to different folder', emptyFolderTree(), emptyFolderUrl.replace('id=7', 'id=8')],
+  ['ordinary HTML','<html><p>Folder information</p></html>',emptyFolderUrl],
+  ['unsupported nested item',emptyFolderTree('<ul><li><a href="/unhandled">Unrecognized item</a></li></ul>'),emptyFolderUrl],
+  ['empty descendant directory',emptyFolderTree('<ul><li><div class="fp-filename-icon"><span class="fp-icon"></span><span class="fp-filename">Child</span></div></li></ul>'),emptyFolderUrl],
+  ['two roots',emptyFolderTree()+emptyFolderTree(),emptyFolderUrl],
+  ['inline redirect to course',emptyFolderTree(),emptyFolderBase+'/course/view.php?id=14'],
+])test('rejects '+label,async t=>{
+  const {client,dest,seen}=await makeEmptyFolderFixture(t,html,effective); await assert.rejects(client.downloadModule(emptyFolderUrl,dest));
+  assert.deepEqual(seen, [emptyFolderUrl]); await assert.rejects(fs.stat(dest),{code:'ENOENT'});
+});
+test('rejects an existing file even with force',async t=>{
+  const {client,dest}=await makeEmptyFolderFixture(t,emptyFolderTree()); await fs.writeFile(dest,'keep');
+  await assert.rejects(client.downloadModule(emptyFolderUrl,dest,{force:true}));
+  assert.equal(await fs.readFile(dest,'utf8'),'keep');
+});
+
+
+test('empty folder CLI reports zero without an identical-file skip', async t => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-empty-cli-'));
+  t.after(() => fs.rm(temp, { recursive: true, force: true }));
+  const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url).href;
+  const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url).href;
+  for (const [command, json, numeric = false, populated = false] of [
+    [['file', emptyFolderUrl], false],
+    [['download', '--mod', emptyFolderUrl], false],
+    [['file', emptyFolderUrl], true],
+    [['download', '--mod', emptyFolderUrl], true],
+    [['download', '--mod', '7'], false, true],
+    [['download', '--mod', '7'], true, true],
+    [['download', '--mod', '7'], false, true, true],
+  ]) {
+    const mode = (json ? 'json-' : '') + (numeric ? 'numeric-' : '') + (populated ? 'populated-' : '');
+    const dest = path.join(temp, mode + command[0]);
+    const child = `
+      import assert from 'node:assert/strict';
+      import { MoodleClient } from ${JSON.stringify(clientUrl)};
+      globalThis.fetch = () => { throw new Error('Unexpected network access'); };
+      let requested = 0;
+      MoodleClient.prototype.init = async function () { this.baseUrl = ${JSON.stringify(emptyFolderBase)}; };
+      MoodleClient.prototype.fetchWithAuth = async url => {
+        requested++;
+        if (${numeric} && requested === 1) {
+          assert.equal(url, ${JSON.stringify(emptyFolderBase + '/mod/resource/view.php?id=7')});
+          return new Response('', { status: 404 });
+        }
+        assert.equal(url, ${JSON.stringify(emptyFolderUrl)});
+        const response = new Response(${JSON.stringify(emptyFolderTree())}, { headers: { 'content-type': 'text/html' } });
+        Object.defineProperty(response, 'url', { value: url });
+        return response;
+      };
+      MoodleClient.prototype.downloadAssignmentAttachments = async () => assert.fail('unexpected assignment lookup');
+      if (${populated}) {
+        MoodleClient.prototype.downloadModule = async id => {
+          assert.equal(id, '7');
+          return { id, type: 'folder', savedPath: ${JSON.stringify(dest)}, size: 1024, skipped: false, isFolder: true, fileCount: 1 };
+        };
+      }
+      process.on('beforeExit', () => assert.equal(requested, ${populated ? 0 : numeric ? 2 : 1}));
+      process.argv = [process.execPath, 'vsuee', ...${JSON.stringify([...command, '--dest', dest, ...(json ? ['--json'] : [])])}];
+      await import(${JSON.stringify(cliUrl)});
+    `;
+    const env = { ...process.env, HOME: temp, USERPROFILE: temp };
+    delete env.NODE_OPTIONS;
+    delete env.NODE_TEST_CONTEXT;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', child], { env, encoding: 'utf8', timeout: 10_000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    if (json) {
+      const expected = { savedPath: dest, size: 0, skipped: false, isFolder: true, fileCount: 0 };
+      assert.deepEqual(JSON.parse(result.stdout), numeric ? { id: '7', type: 'folder', ...expected } : expected);
+    } else {
+      assert.ok(result.stdout.split('\n').some(line => line.startsWith('Saved to:') && line.trimEnd().endsWith(dest)));
+      if (populated) {
+        assert.match(result.stdout, /Size:\s+1\.0 KB/);
+        assert.doesNotMatch(result.stdout, /0 files \(empty folder\)/);
+      } else {
+        assert.equal((result.stdout.match(/Downloaded:\s+0 files \(empty folder\)/g) || []).length, 1);
+        assert.doesNotMatch(result.stdout, /identical file exists|Size:/);
+      }
+    }
+    if (populated) await assert.rejects(fs.stat(dest), { code: 'ENOENT' });
+    else assert.deepEqual(await fs.readdir(dest), []);
+  }
+});
+
+test('numeric module lookup preserves a temporary folder failure and normal discovery', async t => {
+  const host = 'https://example.invalid/moodle';
+  const resource = host + '/mod/resource/view.php?id=71';
+  const folder = host + '/mod/folder/view.php?id=71';
+  const child = host + '/pluginfile.php/71/resource/Sample.pdf';
+  const payload = 'synthetic PDF bytes';
+  const fallbackResult = { files: [{ name: 'Assignment.pdf' }] };
+
+  for (const entry of [
+    { name: 'resource 404 then folder 503', resourceStatus: 404, folderStatus: 503, stop: true },
+    { name: 'resource 404 then folder succeeds', resourceStatus: 404, folderStatus: 200, successfulFolder: true },
+    { name: 'folder child 503 is not a folder-view 503', resourceStatus: 404, folderStatus: 200, childStatus: 503 },
+    { name: 'two missing modules still find an assignment', resourceStatus: 404, folderStatus: 404 },
+    { name: 'untyped error text does not change discovery', resourceStatus: 404, rawError: new Error('Synthetic HTTP 503-shaped error') },
+    { name: 'other upstream resource status is unchanged', resourceStatus: 403, folderStatus: 503 },
+  ]) {
+    await t.test(entry.name, async t => {
+      const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-module-status-'));
+      t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+      const dest = path.join(tmp, 'download');
+      const client = new MoodleClient();
+      client.baseUrl = host;
+      const ids = [];
+      let folderResponse;
+      client.fetchWithAuth = async url => {
+        ids.push(url);
+        if (url === resource) return new Response('', { status: entry.resourceStatus });
+        if (url === folder) {
+          if (entry.rawError) throw entry.rawError;
+          folderResponse = new Response(
+            (entry.successfulFolder || entry.childStatus) ? '<span class="fp-filename"><a href="' + child + '">Sample.pdf</a></span>' : '<p>Fixture response</p>',
+            { status: entry.folderStatus, headers: { 'content-type': 'text/html' } },
+          );
+          return folderResponse;
+        }
+        assert.equal(url, child);
+        if (entry.childStatus) return new Response('', { status: entry.childStatus });
+        return new Response(payload, { headers: { 'content-type': 'application/pdf' } });
+      };
+      client.downloadAssignmentAttachments = async id => {
+        ids.push('assignment:' + id);
+        return fallbackResult;
+      };
+
+      if (entry.stop) {
+        await assert.rejects(client.downloadModule('71', dest), /folder.*HTTP 503.*try again later/i);
+        assert.deepEqual(ids, [resource, folder]);
+        assert.equal(folderResponse.bodyUsed, false);
+        await assert.rejects(fs.stat(dest), { code: 'ENOENT' });
+      } else if (entry.successfulFolder) {
+        const result = await client.downloadModule('71', dest);
+        assert.equal(result.type, 'folder');
+        assert.equal(result.fileCount, 1);
+        assert.equal(await fs.readFile(path.join(dest, 'Sample.pdf'), 'utf8'), payload);
+        assert.deepEqual(ids, [resource, folder, child]);
+      } else {
+        assert.deepEqual(await client.downloadModule('71', dest), { id: '71', type: 'assign', ...fallbackResult });
+        assert.deepEqual(ids, [resource, folder, ...(entry.childStatus ? [child] : []), 'assignment:71']);
+      }
+    });
+  }
+
+  await t.test('numeric CLI text and JSON report a retryable folder error', async t => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-module-status-cli-'));
+    t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+    const cliUrl = new URL('../bin/vsuee.mjs', import.meta.url).href;
+    const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url).href;
+    const commands = [
+      ['file', ['file', '71']],
+      ['download-mod', ['download', '--mod', '71']],
+    ];
+    const cases = commands.flatMap(([name, args]) => [
+      [name + '-text', args, false],
+      [name + '-json', args, true],
+    ]);
+    for (const [name, args, json] of cases) {
+      const dest = path.join(tmp, name);
+      const script = `
+        import assert from 'node:assert/strict';
+        import { MoodleClient } from ${JSON.stringify(clientUrl)};
+        globalThis.fetch = () => { throw Error('Unexpected outgoing request'); };
+        let calls = 0;
+        MoodleClient.prototype.init = async function() { this.baseUrl = ${JSON.stringify(host)}; };
+        MoodleClient.prototype.fetchWithAuth = async url => {
+          assert.equal(url, [${JSON.stringify(resource)}, ${JSON.stringify(folder)}][calls++]);
+          return new Response('', { status: calls === 1 ? 404 : 503 });
+        };
+        MoodleClient.prototype.downloadAssignmentAttachments = async () => { throw Error('Unexpected assignment lookup'); };
+        process.on('exit', () => assert.equal(calls, 2));
+        process.argv = [process.execPath, 'vsuee', ...${JSON.stringify([...args, '--dest', dest, ...(json ? ['--json'] : [])])}];
+        await import(${JSON.stringify(cliUrl)});
+      `;
+      const env = { ...process.env, HOME: tmp, USERPROFILE: tmp };
+      delete env.NODE_OPTIONS;
+      delete env.NODE_TEST_CONTEXT;
+      const r = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { env, encoding: 'utf8', timeout: 10_000 });
+      assert.ifError(r.error);
+      assert.equal(r.status, 1);
+      if (json) assert.equal(r.stdout, '');
+      else assert.doesNotMatch(r.stdout, /Download completed/);
+      const message = json ? JSON.parse(r.stderr).message : r.stderr;
+      assert.match(message, /folder.*HTTP 503.*try again later/i);
+      assert.doesNotMatch(message, /example\.invalid|HTTP 404/);
+      await assert.rejects(fs.stat(dest), { code: 'ENOENT' });
+    }
+  });
+});
+
 test('MoodleClient downloadResource handles base64 data URIs without ENAMETOOLONG', async () => {
   const client = new MoodleClient();
   const tmpDir = path.join(os.tmpdir(), `test_data_uri_${Date.now()}`);
@@ -776,6 +1004,57 @@ test('assignments --pending keeps drafts and unsubmitted work visible', async (t
   const unchanged = JSON.parse(run(getSetup(false), ['--snapshot-compat']));
   assert.deepEqual(unchanged.map(a => [a.name, a.duedate, a.submissionStatus, a.grade]),
     fixtures.map(([name, status]) => [name, status, status === 'Reopened' ? '87' : '-', 'No grade']));
+});
+
+test('calendar text distinguishes unfinished and graded assignments without changing JSON', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-status-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const fixtures = [
+    ['Draft outline', 'Draft (not submitted)', 'PENDING'],
+    ['Open report', 'Not submitted yet', 'PENDING'],
+    ['Turned in', 'Submitted for grading', 'SUBMITTED'],
+    ['Scored work', 'Graded', 'SUBMITTED'],
+    ['Revision', 'Reopened', 'PENDING'],
+  ];
+  const rows = fixtures.map(([name, status], index) =>
+    `<tr><td>Week 1</td><td><a href="/mod/assign/view.php?id=${100 + index}">${name}</a></td>` +
+    `<td>Monday, 1 June 2026, 12:00 PM</td><td>${status}</td><td>${status === 'Reopened' ? '87' : '-'}</td></tr>`
+  ).join('');
+  const setup = `
+    import assert from 'node:assert/strict';
+    import { MoodleClient } from './lib/moodle-client.mjs';
+    const forbid = () => {
+      process.stderr.write('Unexpected network or auth');
+      throw new Error('Unexpected network or auth');
+    };
+    globalThis.fetch = forbid;
+    MoodleClient.prototype.init = async () => {};
+    MoodleClient.prototype.ensureAuthenticated = forbid;
+    MoodleClient.prototype.getTimeline = async () => [];
+    MoodleClient.prototype.fetchWithAuth = async (url) => {
+      const request = new URL(url);
+      assert.equal(request.pathname, '/mod/assign/index.php');
+      assert.equal(request.searchParams.get('id'), '7');
+      return { ok: true, text: async () => ${JSON.stringify(`<table>${rows}</table>`)} };
+    };
+    process.argv = [process.execPath, 'bin/vsuee.mjs', 'calendar', '--course', '7', ...process.argv.slice(1)];
+    await import('./bin/vsuee.mjs');
+  `;
+  const run = (flags) => {
+    const result = runVsueeCliFixture(dir, setup, flags);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    return result.stdout;
+  };
+
+  const badges = run([]).split('\n').filter(line => line.startsWith('• ['));
+  assert.deepEqual(badges, fixtures.map(([name, , badge], index) =>
+    `• [${badge}] ${name} (ID: ${100 + index})`
+  ));
+  const json = JSON.parse(run(['--json']));
+  assert.deepEqual(json.timeline, []);
+  assert.deepEqual(json.assignments.map(a => [a.name, a.submissionStatus]),
+    fixtures.map(([name, status]) => [name, status]));
 });
 
 test('calendar CLI export writes one JSON document and retains human progress', async (t) => {
@@ -1750,26 +2029,10 @@ test('default calendar with no exportable events preserves the previous file', a
   const expected = /No exportable events were found/;
 
   await assert.rejects(client.exportCalendarIcs(existing), expected);
+  await assert.rejects(client.exportCalendarIcs(existing, { period: 'recentupcoming' }), expected);
   assert.deepEqual(await fs.readFile(existing), prior);
   await assert.rejects(client.exportCalendarIcs(path.join(freshDir, 'calendar.ics')), expected);
   await assert.rejects(fs.stat(freshDir), { code: 'ENOENT' });
-});
-
-test('calendar export keeps fresh and replaced files owner-only on POSIX', {
-  skip: process.platform === 'win32',
-}, async (t) => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-mode-'));
-  t.after(() => fs.rm(dir, { recursive: true, force: true }));
-  const output = path.join(dir, 'calendar.ics');
-  const client = new MoodleClient();
-  client.getAssignments = async () => [];
-
-  for (const name of ['Initial fixture', 'Updated fixture']) {
-    client.getTimeline = async () => [{ id: 42, name, timestart: '2030-06-17T04:00:00Z' }];
-    await client.exportCalendarIcs(output);
-    assert.equal((await fs.stat(output)).mode & 0o777, 0o600, name);
-    assert.deepEqual((await fs.readFile(output, 'utf8')).split('\r\n').filter(line => line.startsWith('SUMMARY:')), [`SUMMARY:${name}`], name);
-  }
 });
 
 for (const [fault, code] of [['short write', 'ENOSPC'], ['rename refusal', 'EACCES']]) {
@@ -2805,6 +3068,93 @@ test('images explains deep scan scope for pasted URLs without changing the targe
   assert.deepEqual(JSON.parse(run([root], root, ['--deep', '--json'])), result);
 });
 
+test('folder archive uses the effective folder URL and preserves the same ZIP bytes', async (t) => {
+  const baseUrl = 'https://fixture.invalid/moodle';
+  const requested = baseUrl + '/mod/folder/view.php?id=101';
+  const moved = baseUrl + '/fixtures/folder/view.php?id=101';
+  const originalZip = baseUrl + '/mod/folder/download_folder.php?id=101';
+  const movedZip = baseUrl + '/fixtures/folder/download_folder.php?id=101&forceview=1';
+  const archive = Buffer.alloc(22);
+  archive.writeUInt32LE(0x06054b50); // Synthetic empty ZIP end-of-central-directory record.
+
+  const cases = [
+    { name: 'absolute link control', href: originalZip, expected: originalZip },
+    { name: 'scheme-relative HTTPS control', href: originalZip.slice('https:'.length), expected: originalZip },
+    { name: 'root-relative link on a subpath install', href: '/moodle/mod/folder/download_folder.php?id=101', expected: originalZip },
+    { name: 'bare form action uses the final folder directory', href: 'download_folder.php?id=101&amp;forceview=1', form: true, finalUrl: moved, expected: movedZip },
+    { name: 'bare link with empty Response.url falls back to requested directory', href: 'download_folder.php?id=101', expected: originalZip },
+    { name: 'relative archive after foreign HTML redirect fails before archive fetch', href: './download_folder.php?id=101', finalUrl: 'https://different.invalid/folder/view.php?id=101', error: /cross-origin redirect/ },
+    { name: 'same-origin sign-in HTML is not saved as ZIP', href: originalZip, expected: originalZip, login: true, error: /HTML page|session|authentication/i },
+  ];
+
+  for (const entry of cases) {
+    await t.test(entry.name, async () => {
+      const destination = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-folder-archive-'));
+      try {
+        const client = new MoodleClient({ baseUrl });
+        const requests = [];
+        client.fetchWithAuth = async (url, options) => {
+          requests.push(url);
+          assert.equal(options.redirect, 'follow');
+          if (requests.length === 1) {
+            assert.equal(url, requested);
+            const link = entry.form ? `<form action="${entry.href}"></form>` : `<a href="${entry.href}">ZIP</a>`;
+            const response = new Response(link, { headers: { 'content-type': 'text/html' } });
+            if (entry.finalUrl) Object.defineProperty(response, 'url', { value: entry.finalUrl });
+            return response;
+          }
+
+          assert.equal(requests.length, 2);
+          assert.equal(url, entry.expected);
+          return entry.login
+            ? new Response('<form action="/login/index.php"><input name="username"><input name="password"></form>', {
+                headers: { 'content-type': 'text/html' },
+              })
+            : new Response(archive, {
+                headers: {
+                  'content-type': 'application/zip',
+                  'content-disposition': 'attachment; filename="materials.zip"',
+                  'content-length': String(archive.length),
+                },
+              });
+        };
+
+        if (entry.error) {
+          await assert.rejects(client.downloadModule('folder 101', destination), entry.error);
+          assert.deepEqual(await fs.readdir(destination), []);
+        } else {
+          const result = await client.downloadModule('folder 101', destination);
+          assert.equal(result.type, 'folder');
+          assert.equal(result.name, 'materials.zip');
+          assert.equal(result.size, archive.length);
+          assert.deepEqual(await fs.readdir(destination), ['materials.zip']);
+          assert.deepEqual(await fs.readFile(result.savedPath), archive);
+        }
+        assert.deepEqual(requests, entry.expected ? [requested, entry.expected] : [requested]);
+      } finally {
+        await fs.rm(destination, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+test('calendar export keeps fresh and replaced files owner-only on POSIX', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-mode-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const output = path.join(dir, 'calendar.ics');
+  const client = new MoodleClient();
+  client.getAssignments = async () => [];
+
+  for (const name of ['Initial fixture', 'Updated fixture']) {
+    client.getTimeline = async () => [{ id: 42, name, timestart: '2030-06-17T04:00:00Z' }];
+    await client.exportCalendarIcs(output);
+    assert.equal((await fs.stat(output)).mode & 0o777, 0o600, name);
+    assert.deepEqual((await fs.readFile(output, 'utf8')).split('\r\n').filter(line => line.startsWith('SUMMARY:')), [`SUMMARY:${name}`], name);
+  }
+});
+
 for (const initial of ['fresh', 'existing']) {
   test(`explicit empty calendar period preserves the ${initial} destination`, async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-explicit-empty-'));
@@ -2889,7 +3239,7 @@ const diagnosticGoodAssignment = '<table><tr><td>Topic</td><td><a href="/mod/ass
 
 function calendarDiagnosticClient({
   nativeBody, failedTimeline, failedCatalog, courses = [],
-  assignments = {}, nativeRequests = [], dashboardBody = '<html>Courses</html>',
+  assignments = {}, assignmentRedirects = {}, nativeRequests = [], dashboardBody = '<html>Courses</html>',
   timelineBody = '<html>Upcoming</html>', timelineRows = [], ajaxTimelineMode, ajaxCourseMode,
 } = {}) {
   const client = new MoodleClient({ baseUrl: 'https://fixture.invalid' });
@@ -2905,7 +3255,7 @@ function calendarDiagnosticClient({
   };
   client.fetchWithAuth = async (input, init) => {
     const u = new URL(input);
-    const response = (ok, body = '') => ({ ok, text: async () => body });
+    const response = (ok, body = '', url = u.href) => ({ ok, url, text: async () => body });
     if (u.pathname === '/calendar/export.php') {
       nativeRequests.push(new URLSearchParams(init.body).get('period[timeperiod]'));
       return response(true, nativeBody);
@@ -2915,148 +3265,11 @@ function calendarDiagnosticClient({
     if (u.pathname === '/mod/assign/index.php') {
       const spec = assignments[u.searchParams.get('id')];
       if (spec === 'reject') throw new Error('FICTIONAL_PRIVATE_DETAIL');
-      return response(spec !== '503', spec ?? '');
+      return response(spec !== '503', spec ?? '', assignmentRedirects[u.searchParams.get('id')] ?? u.href);
     }
     throw new Error('Unexpected fixture path');
   };
   return client;
-}
-
-for (const [label, options, exportOptions, expected] of [
-  ['login HTML', { nativeBody: '<html><input name="logintoken"></html>' }, {}, /^Some calendar data could not be read\./],
-  ['blank HTTP success', { nativeBody: '' }, {}, /^Some calendar data could not be read\./],
-  ['plaintext HTTP success', { nativeBody: 'not a calendar' }, {}, /^Some calendar data could not be read\./],
-  ['balanced empty calendar', { nativeBody: diagnosticEmptyCalendar }, {}, /^No exportable events were found\./],
-  ['timeline fallback failure', { failedTimeline: true }, {}, /^Some calendar data could not be read\./],
-  ['course catalog fallback failure', { failedCatalog: true }, {}, /^Some calendar data could not be read\./],
-  ['one-course HTTP failure', { assignments: { 1: '503' } }, { courseId: 1 }, /^Some calendar data could not be read\./],
-  ['enrolled-course read rejected', { courses: [{ id: 1 }], assignments: { 1: 'reject' } }, {}, /^Some calendar data could not be read\./],
-  ['expired assignment session', { assignments: { 1: '<input name="logintoken">' } }, { courseId: 1 }, /^Some calendar data could not be read\./],
-]) {
-  test('explicit month uses real reader boundaries: ' + label, async (t) => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-reader-'));
-    t.after(() => fs.rm(dir, { recursive: true, force: true }));
-    const dest = path.join(dir, 'existing.ics');
-    const prior = Buffer.from('fictional saved calendar');
-    await fs.writeFile(dest, prior);
-    const nativeRequests = [];
-    const client = calendarDiagnosticClient({ ...options, nativeRequests });
-    await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow', ...exportOptions }), (error) => {
-      assert.match(error.message, expected);
-      assert.match(error.message, /The export was not written\./);
-      assert.doesNotMatch(error.message, /FICTIONAL_PRIVATE_DETAIL/);
-      return true;
-    });
-    assert.deepEqual(await fs.readFile(dest), prior);
-    assert.deepEqual(nativeRequests, options.nativeBody === undefined ? [] : ['monthnow']);
-  });
-}
-
-for (const [label, options, expected] of [
-  ['good sibling assignment', { courses: [{ id: 1, fullname: 'First' }, { id: 2, fullname: 'Second' }],
-    assignments: { 1: 'reject', 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
-  ['good native event despite fallback failure', { nativeBody: diagnosticGoodCalendar, failedTimeline: true }, 'SUMMARY:Native sample'],
-]) {
-  test('explicit month uses real reader boundaries: ' + label, async (t) => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-reader-'));
-    t.after(() => fs.rm(dir, { recursive: true, force: true }));
-    const dest = path.join(dir, 'output.ics');
-    const nativeRequests = [];
-    const client = calendarDiagnosticClient({ ...options, nativeRequests });
-    const receipt = await client.exportCalendarIcs(dest, { period: 'monthnow' });
-    const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
-    assert.equal(receipt.eventCount, 1);
-    assert.equal(lines.filter((line) => line === 'BEGIN:VEVENT').length, 1);
-    assert.deepEqual(lines.filter((line) => line.startsWith('SUMMARY:')), [expected]);
-    assert.deepEqual(nativeRequests, options.nativeBody === undefined ? [] : ['monthnow']);
-  });
-}
-
-const assignmentNoTopic = diagnosticGoodAssignment.replace('<td>Topic</td>', '');
-for (const [label, input, expected] of [
-  ['dashboard fallback', { dashboardBody: '<html><a href="/course/view.php?id=2">Dashboard Course</a></html>',
-    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Dashboard Course] Surviving task Due'],
-  ['missing catalog identity', { courses: [{ fullname: 'Missing identity' }, { id: 2, fullname: 'Second' }],
-    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
-  ['malformed catalog row', { courses: [null, { id: 2, fullname: 'Second' }],
-    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
-  ['malformed unused metadata', { courses: [{ id: 1, startdate: 'bad' }, { id: 2, fullname: 'Second' }],
-    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
-  ['dashboard fallback when all AJAX rows unusable', { courses: [null], dashboardBody: '<html><a href="/course/view.php?id=2">Biology</a></html>',
-    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Biology] Surviving task Due'],
-  ['assignment without topic column', { courses: [{ id: 1, fullname: 'First' }, { id: 2, fullname: 'Second' }],
-    assignments: { 1: 'reject', 2: assignmentNoTopic } }, 'SUMMARY:[Second] Surviving task Due'],
-  ['malformed timeline row', { timelineRows: [null, { id: 44, name: 'Good timeline event', timestart: 1797048000 }] }, 'SUMMARY:Good timeline event'],
-]) {
-  test('explicit month preserves a good calendar source: ' + label, async (t) => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-good-source-'));
-    t.after(() => fs.rm(dir, { recursive: true, force: true }));
-    const dest = path.join(dir, 'out.ics');
-    const client = calendarDiagnosticClient(input);
-    const ajax = client.callAjax;
-    let catalogCalls = 0;
-    client.callAjax = async (method, ...args) => {
-      if (method === 'core_course_get_enrolled_courses_by_timeline_classification' && ++catalogCalls > 1) {
-        throw new Error('Repeated catalog fixture read');
-      }
-      return ajax(method, ...args);
-    };
-    const result = await client.exportCalendarIcs(dest, { period: 'monthnow' });
-    assert.equal(result.eventCount, 1);
-    const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
-    assert.deepEqual(lines.filter((line) => line.startsWith('SUMMARY:')), [expected]);
-    assert.equal(catalogCalls, 1);
-  });
-}
-
-for (const [label, body, expected] of [
-  ['blank assignment page', '', /^Some calendar data could not be read\./],
-  ['plaintext assignment page', 'gateway unavailable', /^Some calendar data could not be read\./],
-  ['single-quoted assignment login', "<input name='logintoken'>", /^Some calendar data could not be read\./],
-  ['assignment fatal error', '<div data-rel="fatalerror">FICTIONAL_PRIVATE_DETAIL</div>', /^Some calendar data could not be read\./],
-  ['assignment invalid-session marker', '<div data-errorcode="invalidsesskey">FICTIONAL_PRIVATE_DETAIL</div>', /^Some calendar data could not be read\./],
-  ['valid empty assignment page', '<html><table></table></html>', /^No exportable events were found\./],
-  ['impossible ISO day would roll over', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '2026-02-30T04:00:00Z'), /Assignments with unreadable due dates were skipped/],
-  ['impossible lowercase ISO day', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '2026-02-30t04:00:00z'), /Assignments with unreadable due dates were skipped/],
-  ['impossible Moodle textual day', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', 'Sunday, 29 February 2026, 11:59 PM'), /Assignments with unreadable due dates were skipped/],
-  ['unrecognized numeric due date', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '0'), /Assignments with unreadable due dates were skipped/],
-  ['unquoted Moodle fatal error', '<div data-rel=fatalerror>FICTIONAL_PRIVATE_DETAIL</div>', /^Some calendar data could not be read\./],
-  ['unquoted Moodle session error', '<div data-errorcode=invalidsesskey>FICTIONAL_PRIVATE_DETAIL</div>', /^Some calendar data could not be read\./],
-  ['assignment end beyond four-digit year', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '9999-12-31T23:55:00Z'), /Assignments with unreadable due dates were skipped/],
-]) {
-  test('explicit month reports invalid calendar input safely: ' + label, async (t) => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-invalid-source-'));
-    t.after(() => fs.rm(dir, { recursive: true, force: true }));
-    const dest = path.join(dir, 'never-created', 'out.ics');
-    const client = calendarDiagnosticClient({ assignments: { 2: body } });
-    await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 }), (error) => {
-      assert.match(error.message, expected);
-      return true;
-    });
-    await assert.rejects(fs.stat(path.dirname(dest)), { code: 'ENOENT' });
-  });
-}
-
-for (const [label, input] of [
-  ['timeline AJAX throws', { ajaxTimelineMode: 'throw' }],
-  ['timeline AJAX shape unreadable', { ajaxTimelineMode: 'malformed' }],
-  ['course AJAX throws', { ajaxCourseMode: 'throw' }],
-  ['course AJAX shape unreadable', { ajaxCourseMode: 'malformed' }],
-]) {
-  test('empty HTML fallback cannot erase an observed source failure: ' + label, async (t) => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-ajax-fault-'));
-    t.after(() => fs.rm(dir, { recursive: true, force: true }));
-    const dest = path.join(dir, 'existing.ics');
-    const original = Buffer.from('fictional saved calendar');
-    await fs.writeFile(dest, original);
-    const client = calendarDiagnosticClient(input);
-    await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow' }), (error) => {
-      assert.match(error.message, /^Some calendar data could not be read\./);
-      assert.doesNotMatch(error.message, /FICTIONAL_PRIVATE_DETAIL/);
-      return true;
-    });
-    assert.deepEqual(await fs.readFile(dest), original);
-  });
 }
 
 test('invalid textual assignment date leaves the valid same-ID leap-day event available', async (t) => {
@@ -3168,3 +3381,194 @@ for (const [value, expected] of [
     assert.deepEqual(lines.filter((line) => line.startsWith('DTSTART:')), [expected]);
   });
 }
+
+for (const [label, options, exportOptions, expected] of [
+  ['login HTML', { nativeBody: '<html><input name="logintoken"></html>' }, {}, /^Some calendar data could not be read\./],
+  ['blank HTTP success', { nativeBody: '' }, {}, /^Some calendar data could not be read\./],
+  ['plaintext HTTP success', { nativeBody: 'not a calendar' }, {}, /^Some calendar data could not be read\./],
+  ['balanced empty calendar', { nativeBody: diagnosticEmptyCalendar }, {}, /^No exportable events were found\./],
+  ['timeline fallback failure', { failedTimeline: true }, {}, /^Some calendar data could not be read\./],
+  ['course catalog fallback failure', { failedCatalog: true }, {}, /^Some calendar data could not be read\./],
+  ['one-course HTTP failure', { assignments: { 1: '503' } }, { courseId: 1 }, /^Some calendar data could not be read\./],
+  ['enrolled-course read rejected', { courses: [{ id: 1 }], assignments: { 1: 'reject' } }, {}, /^Some calendar data could not be read\./],
+  ['expired assignment session', { assignments: { 1: '<input name="logintoken">' } }, { courseId: 1 }, /^Some calendar data could not be read\./],
+]) {
+  test('explicit month uses real reader boundaries: ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-reader-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'existing.ics');
+    const prior = Buffer.from('fictional saved calendar');
+    await fs.writeFile(dest, prior);
+    const nativeRequests = [];
+    const client = calendarDiagnosticClient({ ...options, nativeRequests });
+    await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow', ...exportOptions }), (error) => {
+      assert.match(error.message, expected);
+      assert.match(error.message, /The export was not written\./);
+      assert.doesNotMatch(error.message, /FICTIONAL_PRIVATE_DETAIL/);
+      return true;
+    });
+    assert.deepEqual(await fs.readFile(dest), prior);
+    assert.deepEqual(nativeRequests, options.nativeBody === undefined ? [] : ['monthnow']);
+  });
+}
+
+for (const [label, options, expected] of [
+  ['good sibling assignment', { courses: [{ id: 1, fullname: 'First' }, { id: 2, fullname: 'Second' }],
+    assignments: { 1: 'reject', 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
+  ['good native event despite fallback failure', { nativeBody: diagnosticGoodCalendar, failedTimeline: true }, 'SUMMARY:Native sample'],
+]) {
+  test('explicit month uses real reader boundaries: ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-reader-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'output.ics');
+    const nativeRequests = [];
+    const client = calendarDiagnosticClient({ ...options, nativeRequests });
+    const receipt = await client.exportCalendarIcs(dest, { period: 'monthnow' });
+    const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
+    assert.equal(receipt.eventCount, 1);
+    assert.equal(lines.filter((line) => line === 'BEGIN:VEVENT').length, 1);
+    assert.deepEqual(lines.filter((line) => line.startsWith('SUMMARY:')), [expected]);
+    assert.deepEqual(nativeRequests, options.nativeBody === undefined ? [] : ['monthnow']);
+  });
+}
+
+const assignmentNoTopic = diagnosticGoodAssignment.replace('<td>Topic</td>', '');
+for (const [label, input, expected] of [
+  ['dashboard fallback', { dashboardBody: '<html><a href="/course/view.php?id=2">Dashboard Course</a></html>',
+    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Dashboard Course] Surviving task Due'],
+  ['missing catalog identity', { courses: [{ fullname: 'Missing identity' }, { id: 2, fullname: 'Second' }],
+    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
+  ['malformed catalog row', { courses: [null, { id: 2, fullname: 'Second' }],
+    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
+  ['malformed unused metadata', { courses: [{ id: 1, startdate: 'bad' }, { id: 2, fullname: 'Second' }],
+    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
+  ['dashboard fallback when all AJAX rows unusable', { courses: [null], dashboardBody: '<html><a href="/course/view.php?id=2">Biology</a></html>',
+    assignments: { 2: diagnosticGoodAssignment } }, 'SUMMARY:[Biology] Surviving task Due'],
+  ['assignment without topic column', { courses: [{ id: 1, fullname: 'First' }, { id: 2, fullname: 'Second' }],
+    assignments: { 1: 'reject', 2: assignmentNoTopic } }, 'SUMMARY:[Second] Surviving task Due'],
+  ['malformed timeline row', { timelineRows: [null, { id: 44, name: 'Good timeline event', timestart: 1797048000 }] }, 'SUMMARY:Good timeline event'],
+]) {
+  test('explicit month preserves a good calendar source: ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-good-source-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'out.ics');
+    const client = calendarDiagnosticClient(input);
+    const ajax = client.callAjax;
+    let catalogCalls = 0;
+    client.callAjax = async (method, ...args) => {
+      if (method === 'core_course_get_enrolled_courses_by_timeline_classification' && ++catalogCalls > 1) {
+        throw new Error('Repeated catalog fixture read');
+      }
+      return ajax(method, ...args);
+    };
+    const result = await client.exportCalendarIcs(dest, { period: 'monthnow' });
+    assert.equal(result.eventCount, 1);
+    const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
+    assert.deepEqual(lines.filter((line) => line.startsWith('SUMMARY:')), [expected]);
+    assert.equal(catalogCalls, 1);
+  });
+}
+
+for (const [label, body, expected] of [
+  ['blank assignment page', '', /^Some calendar data could not be read\./],
+  ['plaintext assignment page', 'gateway unavailable', /^Some calendar data could not be read\./],
+  ['single-quoted assignment login', "<input name='logintoken'>", /^Some calendar data could not be read\./],
+  ['assignment fatal error', '<div data-rel="fatalerror">FICTIONAL_PRIVATE_DETAIL</div>', /^Some calendar data could not be read\./],
+  ['assignment invalid-session marker', '<div data-errorcode="invalidsesskey">FICTIONAL_PRIVATE_DETAIL</div>', /^Some calendar data could not be read\./],
+  ['unrecognized empty table', '<html><table></table></html>', /^Some calendar data could not be read\./],
+  ['Moodle access interstitial', '<html><h1>Service unavailable</h1></html>', /^Some calendar data could not be read\./],
+  ['valid empty assignment page', '<body id="page-mod-assign-index" class="course-2"><div class="alert-danger">There are no Assignments in this course</div></body>', /^No exportable events were found\./],
+  ['impossible ISO day would roll over', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '2026-02-30T04:00:00Z'), /Assignments with unreadable due dates were skipped/],
+  ['impossible lowercase ISO day', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '2026-02-30t04:00:00z'), /Assignments with unreadable due dates were skipped/],
+  ['impossible Moodle textual day', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', 'Sunday, 29 February 2026, 11:59 PM'), /Assignments with unreadable due dates were skipped/],
+  ['unrecognized numeric due date', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '0'), /Assignments with unreadable due dates were skipped/],
+  ['unquoted Moodle fatal error', '<div data-rel=fatalerror>FICTIONAL_PRIVATE_DETAIL</div>', /^Some calendar data could not be read\./],
+  ['unquoted Moodle session error', '<div data-errorcode=invalidsesskey>FICTIONAL_PRIVATE_DETAIL</div>', /^Some calendar data could not be read\./],
+  ['assignment end beyond four-digit year', diagnosticGoodAssignment.replace('2026-12-12T04:00:00Z', '9999-12-31T23:55:00Z'), /Assignments with unreadable due dates were skipped/],
+]) {
+  test('explicit month reports invalid calendar input safely: ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-invalid-source-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'never-created', 'out.ics');
+    const client = calendarDiagnosticClient({ assignments: { 2: body } });
+    await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 }), (error) => {
+      assert.match(error.message, expected);
+      return true;
+    });
+    await assert.rejects(fs.stat(path.dirname(dest)), { code: 'ENOENT' });
+  });
+}
+
+for (const [label, input] of [
+  ['timeline AJAX throws', { ajaxTimelineMode: 'throw' }],
+  ['timeline AJAX shape unreadable', { ajaxTimelineMode: 'malformed' }],
+  ['course AJAX throws', { ajaxCourseMode: 'throw' }],
+  ['course AJAX shape unreadable', { ajaxCourseMode: 'malformed' }],
+]) {
+  test('empty HTML fallback cannot erase an observed source failure: ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-ajax-fault-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'existing.ics');
+    const original = Buffer.from('fictional saved calendar');
+    await fs.writeFile(dest, original);
+    const client = calendarDiagnosticClient(input);
+    await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow' }), (error) => {
+      assert.match(error.message, /^Some calendar data could not be read\./);
+      assert.doesNotMatch(error.message, /FICTIONAL_PRIVATE_DETAIL/);
+      return true;
+    });
+    assert.deepEqual(await fs.readFile(dest), original);
+  });
+}
+
+for (const [label, input] of [
+  ['redirect to another course', {
+    assignments: { 2: diagnosticGoodAssignment },
+    assignmentRedirects: { 2: 'https://fixture.invalid/mod/assign/index.php?id=3' },
+  }],
+  ['conflicting course body', {
+    assignments: { 2: '<body id="page-mod-assign-index" class="course-3">' + diagnosticGoodAssignment + '</body>' },
+  }],
+]) {
+  test('explicit calendar refuses mismatched assignment listing: ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-course-boundary-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'prior.ics');
+    const previous = Buffer.from('fictional private prior export');
+    await fs.writeFile(file, previous);
+    const client = calendarDiagnosticClient(input);
+    await assert.rejects(client.exportCalendarIcs(file, { period: 'monthnow', courseId: 2 }),
+      /^Error: Some calendar data could not be read\./);
+    assert.deepEqual(await fs.readFile(file), previous);
+  });
+}
+
+for (const [label, cell, expected] of [
+  ['truncated', '', /^Some calendar data could not be read\./],
+  ['blank', '<td></td>', /^Some calendar data could not be read\./],
+  ['explicit no due date', '<td>No due date</td>', /^No exportable events were found\./],
+]) {
+  test('calendar assignment due cell distinguishes ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-due-cell-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'never-created', 'calendar.ics');
+    const body = '<body id="page-mod-assign-index" class="course-2"><table><tr><td><a href="/mod/assign/view.php?id=21">Fictional task</a></td>'
+      + cell + '</tr></table></body>';
+    const client = calendarDiagnosticClient({ assignments: { 2: body } });
+    await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 }), (error) => {
+      assert.match(error.message, expected);
+      return true;
+    });
+    await assert.rejects(fs.stat(path.dirname(dest)), { code: 'ENOENT' });
+  });
+}
+
+test('valid structured empties remain authoritative when optional HTML has no rows', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-empty-source-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, 'never-created', 'calendar.ics');
+  const generic = '<html><h1>Service unavailable</h1></html>';
+  const client = calendarDiagnosticClient({ nativeBody: diagnosticEmptyCalendar, dashboardBody: generic, timelineBody: generic });
+  await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow' }), /No exportable events were found/);
+  await assert.rejects(fs.stat(path.dirname(dest)), { code: 'ENOENT' });
+});
