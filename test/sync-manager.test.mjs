@@ -1527,7 +1527,7 @@ async function runRefreshCoverageCli({command,initial=false,mixed=false,healthy=
       "SyncManager.prototype.notifySystem=()=>{throw Error('Unexpected notification');};",
       "const downloads=[]; MoodleClient.prototype.downloadResource=async (url,target)=>{downloads.push(url);if(url.endsWith('/folder'))throw Object.assign(Error('fictional-private-folder'),{code:'FOLDER_OUTPUT_NAME_COLLISION',committedFileCount:2});return {savedPath:target,size:1,skipped:false};};",
       "process.on('beforeExit',()=>{assert.equal(requests,0);assert.deepEqual(downloads.sort(),"+JSON.stringify(mixed?['https://example.invalid/folder','https://example.invalid/resource']:[])+");});",
-      "const log=console.log; console.log=(...parts)=>{log(...parts);if("+JSON.stringify(watch)+" && /No new updates|No changes detected in available data|Initial baseline snapshot saved|Auto-downloaded 1 new file/.test(parts.join(' ')))process.emit('SIGTERM');};",
+      "const log=console.log; console.log=(...parts)=>{log(...parts);if("+JSON.stringify(watch)+" && /No new updates|No changes in available data|Initial baseline snapshot saved|Auto-downloaded 1 new file/.test(parts.join(' ')))process.emit('SIGTERM');};",
       "process.argv="+JSON.stringify([process.execPath,fileURLToPath(cli),...args])+"; await import("+JSON.stringify(cli.href)+");",
     ].join('\n');
     const env={HOME:home,USERPROFILE:home,VSUEE_SKIP_LIVE:'1'};
@@ -1535,6 +1535,7 @@ async function runRefreshCoverageCli({command,initial=false,mixed=false,healthy=
     const result=spawnSync(process.execPath,['--input-type=module','--eval',code],{env,encoding:'utf8',timeout:10000});
     assert.ifError(result.error);assert.equal(result.signal,null,result.stderr);assert.equal(result.status,0,result.stderr);
     assert.doesNotMatch(result.stderr,/fictional-private-|Unexpected fixture network|Unexpected notification|AssertionError/);
+    assert.doesNotMatch(result.stdout,/fictional-private-marker/);
     if(!json)assert.doesNotMatch(result.stdout,/fictional-private-/);
     if(watch)assert.match(result.stdout,/Watcher stopped by user/);
     if(initial||mixed)assert.equal((await sm.getLatestSnapshot()).courseCount,2);
