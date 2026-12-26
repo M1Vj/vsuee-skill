@@ -79,6 +79,7 @@ Options:
   --search <term>            Search courses by code or title
   --export, -e <file>        Export calendar schedule to .ics file (for Apple/Google Calendar)
   --period <period>          Calendar period: recentupcoming (default), monthnow, weeknext, custom
+                             Explicit periods omit fallback rows whose range cannot be verified.
   --events <type>            Calendar events scope: all (default), courses, user
   --concurrency, -c <num>    Bounded parallel download streams (default: 4, max: 16)
   --download-rubric          Download attached rubric and guideline files for an assignment
@@ -914,6 +915,9 @@ async function main() {
           } else {
             if (res.nativeCalendarMalformed) {
               console.warn('Some native calendar data was malformed. The export includes only usable events.');
+            }
+            if (res.omittedUnverifiedPeriodFallbackEvents) {
+              console.warn('Fallback events were omitted because the client could not verify the requested period.');
             }
             if (res.skippedUnresolvedCalendarTimes) {
               console.warn(`Skipped ${res.skippedUnresolvedCalendarTimes} calendar event(s) with unresolved time information.`);
