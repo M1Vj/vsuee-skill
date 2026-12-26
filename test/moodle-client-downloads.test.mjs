@@ -1915,8 +1915,11 @@ test('calendar CLI reports unresolved native time without mixing JSON and warnin
     const exportCalendarIcs = MoodleClient.prototype.exportCalendarIcs;
     MoodleClient.prototype.exportCalendarIcs = (dest, options) => exportCalendarIcs.call({
       sesskey: 'offline-fixture', baseUrl: 'https://example.invalid',
-      fetchWithAuth: async () => ({ ok: true, text: async () => dest.includes('malformed')
-        ? ${JSON.stringify(fixture.replace('END:VEVENT', 'END:VTODO'))} : ${JSON.stringify(fixture)} }),
+      fetchWithAuth: async () => ({ ok: true, text: async () => dest.includes('malformed-envelope')
+        ? ${JSON.stringify(fixture.replace('VERSION:2.0', 'VERSION:2.0\r\nFICTIONAL_PRIVATE_DETAIL')
+          .replace('DTSTART;TZID=Fixture/Missing:20300617T090000', 'DTSTART:20300617T090000Z'))}
+        : dest.includes('malformed') ? ${JSON.stringify(fixture.replace('END:VEVENT', 'END:VTODO'))}
+          : ${JSON.stringify(fixture)} }),
       getTimeline: async () => [
         { id: 42, name: 'Verified fixture event', timestart: '2030-06-17T04:00:00Z' },
       ], getAssignments: async () => [],
@@ -1937,6 +1940,12 @@ test('calendar CLI reports unresolved native time without mixing JSON and warnin
   assert.equal(malformed.status, 0, malformed.stderr);
   assert.equal(malformed.stderr, '');
   assert.equal(JSON.parse(malformed.stdout).nativeCalendarMalformed, true);
+  const envelopePath = path.join(dir, 'malformed-envelope.ics');
+  const envelope = runVsueeCliFixture(dir, setup, [envelopePath]);
+  assert.equal(envelope.status, 0, envelope.stderr);
+  assert.match(envelope.stderr, /Some native calendar data was malformed/);
+  assert.doesNotMatch(envelope.stderr, /Only synthesized|FICTIONAL_PRIVATE_DETAIL/);
+  assert.match(await fs.readFile(envelopePath, 'utf8'), /SUMMARY:Unavailable rule/);
 });
 
 for (const [kind, json, existing] of [
@@ -3387,6 +3396,11 @@ for (const [label, options, exportOptions, expected] of [
   ['blank HTTP success', { nativeBody: '' }, {}, /^Some calendar data could not be read\./],
   ['plaintext HTTP success', { nativeBody: 'not a calendar' }, {}, /^Some calendar data could not be read\./],
   ['balanced empty calendar', { nativeBody: diagnosticEmptyCalendar }, {}, /^No exportable events were found\./],
+  ['garbage inside balanced wrapper', { nativeBody: 'BEGIN:VCALENDAR\r\nFICTIONAL_PRIVATE_DETAIL\r\nEND:VCALENDAR\r\n' }, {}, /^Some calendar data could not be read\./],
+  ['garbage after calendar version', { nativeBody: diagnosticEmptyCalendar.replace('END:VCALENDAR', 'FICTIONAL_PRIVATE_DETAIL\r\nEND:VCALENDAR') }, {}, /^Some calendar data could not be read\./],
+  ['bare empty wrapper', { nativeBody: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n' }, {}, /^Some calendar data could not be read\./],
+  ['folded calendar version', { nativeBody: diagnosticEmptyCalendar.replace('2.0', '2.\r\n 0') }, {}, /^No exportable events were found\./],
+  ['parameterized calendar extension', { nativeBody: diagnosticEmptyCalendar.replace('END:VCALENDAR', 'X-FICTIONAL;LABEL="a:b":sample\r\nEND:VCALENDAR') }, {}, /^No exportable events were found\./],
   ['timeline fallback failure', { failedTimeline: true }, {}, /^Some calendar data could not be read\./],
   ['course catalog fallback failure', { failedCatalog: true }, {}, /^Some calendar data could not be read\./],
   ['one-course HTTP failure', { assignments: { 1: '503' } }, { courseId: 1 }, /^Some calendar data could not be read\./],
@@ -3415,6 +3429,9 @@ for (const [label, options, exportOptions, expected] of [
 for (const [label, options, expected] of [
   ['good sibling assignment', { courses: [{ id: 1, fullname: 'First' }, { id: 2, fullname: 'Second' }],
     assignments: { 1: 'reject', 2: diagnosticGoodAssignment } }, 'SUMMARY:[Second] Surviving task Due'],
+  ['good native event despite malformed calendar property', {
+    nativeBody: diagnosticGoodCalendar.replace('VERSION:2.0', 'VERSION:2.0\r\nFICTIONAL_PRIVATE_DETAIL'),
+  }, 'SUMMARY:Native sample'],
   ['good native event despite fallback failure', { nativeBody: diagnosticGoodCalendar, failedTimeline: true }, 'SUMMARY:Native sample'],
 ]) {
   test('explicit month uses real reader boundaries: ' + label, async (t) => {
