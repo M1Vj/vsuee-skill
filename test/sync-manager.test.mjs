@@ -1595,8 +1595,8 @@ for (const command of ['watch', 'monitor']) {
       function run(args) {
         const recurring = args[0] !== 'diff';
         const code = [
-          "import { writeSync } from 'node:fs'; import net from 'node:net';",
-          "const attempts=[], notifications=[]; let external=0, inits=0, auths=0, catalog=0, statuses=0, assignments=0, timelines=0, downloads=0, saves=0, polls=0;",
+          "import { writeSync } from 'node:fs'; import net from 'node:net'; import assert from 'node:assert/strict';",
+          "const attempts=[], notifications=[], downloadRequests=[]; let external=0, inits=0, auths=0, catalog=0, statuses=0, assignments=0, timelines=0, downloads=0, transfers=0, saves=0, polls=0;",
           "const deny=()=>{external++;throw Error('Unexpected fixture network');}; globalThis.fetch=deny; net.Socket.prototype.connect=deny;",
           "const {MoodleClient}=await import("+JSON.stringify(client.href)+");",
           "const {SyncManager}=await import("+JSON.stringify(manager.href)+");",
@@ -1607,11 +1607,12 @@ for (const command of ['watch', 'monitor']) {
           "MoodleClient.prototype.getCourseContents=async id=>{attempts.push(id); if(id===100)throw Error('fictional-private-refresh'); if(id!==200)throw Error('Unexpected course'); return {title:'Fictional healthy course',sections:[{id:2,number:0,name:'Unit',activities:["+JSON.stringify(added)+"]}]};};",
           "MoodleClient.prototype.getAssignments=async()=>{assignments++;return [];}; MoodleClient.prototype.getTimeline=async()=>{timelines++;return [];};",
           "SyncManager.prototype.notifySystem=(title,message)=>{notifications.push([title,message]);};",
-          "SyncManager.prototype.autoDownloadNewMaterials=async()=>{downloads++;throw Error('Unexpected download');}; MoodleClient.prototype.downloadResource=async()=>{downloads++;throw Error('Unexpected resource transfer');};",
+          "SyncManager.prototype.autoDownloadNewMaterials=async(client,report,dest)=>{downloads++; const ids=report.changes.modulesAdded.map(module=>module.id); downloadRequests.push({ids,dest}); assert.equal("+JSON.stringify(args.includes('--download-new'))+",true); assert.equal(report.hasChanges,true); assert.equal(report.unrefreshedCourseCount,1); assert.deepEqual(ids,[41]); assert.equal(dest,"+JSON.stringify(path.join(home,'fixture-downloads'))+"); return {downloaded:1,files:[{module:'New healthy fixture',course:'Fictional healthy course',path:dest+'/synthetic.bin',size:1,skipped:false,isUpdate:false}]};};",
+          "MoodleClient.prototype.downloadResource=async()=>{transfers++;throw Error('Unexpected resource transfer');};",
           "const writer=SyncManager.prototype.withSnapshotWriter; SyncManager.prototype.withSnapshotWriter=function(run){return writer.call(this,save=>run(async snapshot=>{const result=await save(snapshot);saves++;return result;}));};",
           "const schedule=globalThis.setTimeout; if("+JSON.stringify(recurring)+")globalThis.setTimeout=(fn,delay,...args)=>{if(delay===60000){polls++;if(polls>1)throw Error('Unexpected third poll');return schedule(fn,0,...args);}return schedule(fn,delay,...args);};",
           "const log=console.log; console.log=(...parts)=>{log(...parts);if("+JSON.stringify(recurring)+" && /No changes in available data/.test(parts.join(' ')))process.emit('SIGTERM');};",
-          "process.once('exit',()=>writeSync(2,'\\nREFRESH_WITNESS '+JSON.stringify({attempts,notifications,external,inits,auths,catalog,statuses,assignments,timelines,downloads,saves,polls})+'\\n'));",
+          "process.once('exit',()=>writeSync(2,'\\nREFRESH_WITNESS '+JSON.stringify({attempts,notifications,external,inits,auths,catalog,statuses,assignments,timelines,downloads,transfers,downloadRequests,saves,polls})+'\\n'));",
           "process.argv="+JSON.stringify([process.execPath,fileURLToPath(cli),...args])+"; await import("+JSON.stringify(cli.href)+");",
         ].join('\n');
         const env = { HOME: home, USERPROFILE: home, TMPDIR: home, VSUEE_SKIP_LIVE: '1' };
@@ -1627,16 +1628,24 @@ for (const command of ['watch', 'monitor']) {
         return { stdout: result.stdout, receipt: JSON.parse(receipts[0][1]) };
       }
 
-      const live = run([command, '--interval=1', '--notify']);
+      const fixtureDest = path.join(home, 'fixture-downloads');
+      const withDownload = command === 'watch';
+      const live = run([command, '--interval=1', '--notify', ...(withDownload ? ['--download-new', '--dest', fixtureDest] : [])]);
       assert.match(live.stdout, /Change detected in course contents!/);
       assert.match(live.stdout, /New healthy fixture/);
       assert.equal((live.stdout.match(/1 course could not be refreshed/g) || []).length, 2);
       assert.match(live.stdout, /No changes in available data/);
       assert.match(live.stdout, /Watcher stopped by user/);
-      assert.doesNotMatch(live.stdout, /No new updates|Everything is up to date|Auto-downloaded/);
+      assert.doesNotMatch(live.stdout, /No new updates|Everything is up to date/);
+      if (withDownload) {
+        assert.equal((live.stdout.match(/Auto-downloaded 1 new file\(s\)/g) || []).length, 1);
+      } else {
+        assert.doesNotMatch(live.stdout, /Auto-downloaded/);
+      }
+      await assert.rejects(fs.stat(fixtureDest), { code: 'ENOENT' });
       assert.deepEqual(live.receipt, {
         attempts: [100, 200, 100, 200], notifications: [['VSUEE Course Update', '1 new update(s) detected in your courses!']],
-        external: 0, inits: 1, auths: 2, catalog: 2, statuses: 2, assignments: 2, timelines: 2, downloads: 0, saves: 1, polls: 1,
+        external: 0, inits: 1, auths: 2, catalog: 2, statuses: 2, assignments: 2, timelines: 2, downloads: withDownload ? 1 : 0, transfers: 0, downloadRequests: withDownload ? [{ ids: [41], dest: fixtureDest }] : [], saves: 1, polls: 1,
       });
       const latest = await sm.getLatestSnapshot();
       assert.equal(latest.courseCount, 2);
@@ -1653,7 +1662,7 @@ for (const command of ['watch', 'monitor']) {
       assert.deepEqual(report.changes.modulesAdded.map(module => module.id), [41]);
       assert.equal(Object.hasOwn(report, 'unrefreshedCourseCount'), false);
       assert.deepEqual(saved.receipt, {
-        attempts: [], notifications: [], external: 0, inits: 0, auths: 0, catalog: 0, statuses: 0, assignments: 0, timelines: 0, downloads: 0, saves: 0, polls: 0,
+        attempts: [], notifications: [], external: 0, inits: 0, auths: 0, catalog: 0, statuses: 0, assignments: 0, timelines: 0, downloads: 0, transfers: 0, downloadRequests: [], saves: 0, polls: 0,
       });
       assert.deepEqual(await fs.readFile(sm.latestFile), persisted);
     } finally {
