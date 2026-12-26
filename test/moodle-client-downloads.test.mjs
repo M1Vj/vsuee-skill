@@ -2820,6 +2820,69 @@ test('image extraction reports failed, partial, empty, and cached outcomes accur
   assert.deepEqual(JSON.parse(stdout), result);
 });
 
+for (const [label, thrown, expected = 'Image transfer failed.'] of [
+  ['empty Error', 'new Error("")'],
+  ['whitespace Error', 'new Error("  ")'],
+  ['null', 'null'],
+  ['non-Error string', '"SYNTHETIC_PRIVATE_THROWN_VALUE"'],
+  ['plain object', '({message: "SYNTHETIC_PRIVATE_THROWN_VALUE"})'],
+  ['native Error with throwing getter', 'Object.defineProperty(new Error(), "message", {get() { throw new Error("SYNTHETIC_PRIVATE_THROWN_VALUE"); }})'],
+  ['native Error changes on repeated reads', 'Object.defineProperty(new Error(), "message", {get() { if (++reads > 1) throw new Error("SYNTHETIC_PRIVATE_THROWN_VALUE"); return "Fictional read refused"; }})', 'Fictional read refused'],
+  ['cross-realm Error', `runInNewContext("new Error('Fictional read refused')")`, 'Fictional read refused'],
+  ['nonempty Error', 'new Error("Fictional read refused")', 'Fictional read refused'],
+]) {
+  test('image transfer classifies thrown ' + label + ' without losing healthy files', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-empty-image-failure-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const setup = [
+      "import assert from 'node:assert/strict';",
+      "import { runInNewContext } from 'node:vm';",
+      "let reads = 0;",
+      "import { MoodleClient } from './lib/moodle-client.mjs';",
+      "const forbid = () => assert.fail('Unexpected network or authentication');",
+      "globalThis.fetch = forbid;",
+      "MoodleClient.prototype.init = async () => {};",
+      "MoodleClient.prototype.ensureAuthenticated = forbid;",
+      "MoodleClient.prototype.fetchWithAuth = async function (url) {",
+      "  assert.equal(new URL(url).pathname, '/mod/page/view.php');",
+      "  return { ok: true, text: async () => '<h2>Fictional lesson</h2>' +",
+      "    ['healthy.png', 'cached.png', 'private-failed-marker.png'].map(name =>",
+      "      '<img src=\"' + this.baseUrl + '/pluginfile.php/71/' + name + '\">').join('') };",
+      "};",
+      "MoodleClient.prototype.downloadResource = async (url, dest) => {",
+      "  const file = new URL(url).pathname.split('/').at(-1);",
+      "  if (file === 'private-failed-marker.png') throw " + thrown + ";",
+      "  return { savedPath: dest + '/' + file, size: 4, skipped: file === 'cached.png' };",
+      "};",
+      "process.argv = [process.execPath, 'bin/vsuee.mjs', 'images', 'page', '71', '--quiet', ...process.argv.slice(1)];",
+      "await import('./bin/vsuee.mjs');",
+    ].join('\n');
+    const human = runVsueeCliFixture(dir, setup, []);
+    assert.equal(human.status, 0, human.stderr);
+    assert.equal(human.stderr, '');
+    assert.match(human.stdout, /Image extraction incomplete/);
+    assert.match(human.stdout, /Found:\s+3 image\(s\)/);
+    assert.match(human.stdout, /Downloaded:\s+1 new, 1 existing/);
+    assert.match(human.stdout, /Failed items:\s+1/);
+    assert.deepEqual(human.stdout.split('\n').filter(line => line.startsWith('  • ')),
+      ['  • healthy.png', '  • cached.png (cached)']);
+    assert.doesNotMatch(human.stdout, /private-failed-marker|SYNTHETIC_PRIVATE_THROWN_VALUE|Fictional read refused/);
+    const json = runVsueeCliFixture(dir, setup, ['--json']);
+    assert.equal(json.status, 0, json.stderr);
+    assert.equal(json.stderr, '');
+    const result = JSON.parse(json.stdout);
+    assert.deepEqual(Object.keys(result).sort(),
+      ['destination', 'downloadCount', 'errors', 'images', 'skippedCount', 'target', 'title', 'totalFound']);
+    assert.deepEqual([result.totalFound, result.downloadCount, result.skippedCount], [3, 1, 1]);
+    assert.equal(result.errors.length, 1);
+    const [failure] = result.errors;
+    assert.deepEqual(Object.keys(failure).sort(), ['alt', 'error', 'url']);
+    assert.match(failure.url, /private-failed-marker\.png$/);
+    assert.equal(failure.error, expected);
+    assert.deepEqual(result.images.find(item => item.url === failure.url), failure);
+  });
+}
+
 for (const command of ['assign', 'submission']) {
   for (const kind of ['rubric', 'submission']) {
     test(command + ' --download-' + kind + ' reports transfer outcomes without exposing errors', async (t) => {
