@@ -2820,18 +2820,24 @@ test('image extraction reports failed, partial, empty, and cached outcomes accur
   assert.deepEqual(JSON.parse(stdout), result);
 });
 
-for (const [label, thrown] of [
+for (const [label, thrown, expected = 'Image transfer failed.'] of [
   ['empty Error', 'new Error("")'],
   ['whitespace Error', 'new Error("  ")'],
   ['null', 'null'],
   ['non-Error string', '"SYNTHETIC_PRIVATE_THROWN_VALUE"'],
-  ['nonempty Error', 'new Error("Fictional read refused")'],
+  ['plain object', '({message: "SYNTHETIC_PRIVATE_THROWN_VALUE"})'],
+  ['native Error with throwing getter', 'Object.defineProperty(new Error(), "message", {get() { throw new Error("SYNTHETIC_PRIVATE_THROWN_VALUE"); }})'],
+  ['native Error changes on repeated reads', 'Object.defineProperty(new Error(), "message", {get() { if (++reads > 1) throw new Error("SYNTHETIC_PRIVATE_THROWN_VALUE"); return "Fictional read refused"; }})', 'Fictional read refused'],
+  ['cross-realm Error', `runInNewContext("new Error('Fictional read refused')")`, 'Fictional read refused'],
+  ['nonempty Error', 'new Error("Fictional read refused")', 'Fictional read refused'],
 ]) {
   test('image transfer classifies thrown ' + label + ' without losing healthy files', async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-empty-image-failure-'));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));
     const setup = [
       "import assert from 'node:assert/strict';",
+      "import { runInNewContext } from 'node:vm';",
+      "let reads = 0;",
       "import { MoodleClient } from './lib/moodle-client.mjs';",
       "const forbid = () => assert.fail('Unexpected network or authentication');",
       "globalThis.fetch = forbid;",
@@ -2872,7 +2878,7 @@ for (const [label, thrown] of [
     const [failure] = result.errors;
     assert.deepEqual(Object.keys(failure).sort(), ['alt', 'error', 'url']);
     assert.match(failure.url, /private-failed-marker\.png$/);
-    assert.equal(failure.error, label === 'nonempty Error' ? 'Fictional read refused' : 'Image transfer failed.');
+    assert.equal(failure.error, expected);
     assert.deepEqual(result.images.find(item => item.url === failure.url), failure);
   });
 }
