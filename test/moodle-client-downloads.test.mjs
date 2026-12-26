@@ -3412,6 +3412,7 @@ for (const [label, options, exportOptions, expected] of [
   ['garbage after calendar version', { nativeBody: diagnosticEmptyCalendar.replace('END:VCALENDAR', 'FICTIONAL_PRIVATE_DETAIL\r\nEND:VCALENDAR') }, {}, /^Some calendar data could not be read\./],
   ['empty version parameter', { nativeBody: diagnosticEmptyCalendar.replace('VERSION:', 'VERSION;:') }, {}, /^Some calendar data could not be read\./],
   ['valueless version parameter name', { nativeBody: diagnosticEmptyCalendar.replace('VERSION:', 'VERSION;FICTIONAL_PRIVATE_DETAIL:') }, {}, /^Some calendar data could not be read\./],
+  ['raw unusable event with no calendar version', { nativeBody: 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:FICTIONAL_PRIVATE_DETAIL\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n' }, {}, /^Some calendar data could not be read\./],
   ['bare empty wrapper', { nativeBody: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n' }, {}, /^Some calendar data could not be read\./],
   ['folded calendar version', { nativeBody: diagnosticEmptyCalendar.replace('2.0', '2.\r\n 0') }, {}, /^No exportable events were found\./],
   ['parameterized calendar extension', { nativeBody: diagnosticEmptyCalendar.replace('END:VCALENDAR', 'X-FICTIONAL;LABEL="a:b":sample\r\nEND:VCALENDAR') }, {}, /^No exportable events were found\./],
@@ -3462,6 +3463,19 @@ for (const [label, options, expected] of [
     assert.deepEqual(nativeRequests, options.nativeBody === undefined ? [] : ['monthnow']);
   });
 }
+
+test('calendar without a version salvages a usable native event and reports malformed source', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-unversioned-salvage-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, 'saved.ics');
+  const body = diagnosticGoodCalendar.replace('VERSION:2.0\r\n', '');
+  const client = calendarDiagnosticClient({ nativeBody: body });
+  const receipt = await client.exportCalendarIcs(dest, { period: 'monthnow' });
+  assert.equal(receipt.eventCount, 1);
+  assert.equal(receipt.nativeCalendarMalformed, true);
+  const lines = (await fs.readFile(dest, 'utf8')).split(/\r?\n/);
+  assert.deepEqual(lines.filter(line => line.startsWith('SUMMARY:')), ['SUMMARY:Native sample']);
+});
 
 const assignmentNoTopic = diagnosticGoodAssignment.replace('<td>Topic</td>', '');
 for (const [label, input, expected] of [
