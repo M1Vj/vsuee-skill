@@ -1946,6 +1946,18 @@ test('calendar CLI reports unresolved native time without mixing JSON and warnin
   assert.match(envelope.stderr, /Some native calendar data was malformed/);
   assert.doesNotMatch(envelope.stderr, /Only synthesized|FICTIONAL_PRIVATE_DETAIL/);
   assert.match(await fs.readFile(envelopePath, 'utf8'), /SUMMARY:Unavailable rule/);
+  const jsonEnvelopePath = path.join(dir, 'malformed-envelope-json.ics');
+  const jsonEnvelope = runVsueeCliFixture(dir, setup, [jsonEnvelopePath, '--json']);
+  assert.equal(jsonEnvelope.status, 0, jsonEnvelope.stderr);
+  assert.equal(jsonEnvelope.stderr, '');
+  const jsonReceipt = JSON.parse(jsonEnvelope.stdout);
+  assert.equal(jsonReceipt.nativeCalendarMalformed, true);
+  assert.equal(jsonReceipt.eventCount, 2);
+  assert.doesNotMatch(jsonEnvelope.stdout, /FICTIONAL_PRIVATE_DETAIL/);
+  const jsonIcs = await fs.readFile(jsonEnvelopePath, 'utf8');
+  assert.match(jsonIcs, /SUMMARY:Unavailable rule/);
+  assert.match(jsonIcs, /SUMMARY:Verified fixture event/);
+  assert.doesNotMatch(jsonIcs, /FICTIONAL_PRIVATE_DETAIL/);
 });
 
 for (const [kind, json, existing] of [
@@ -3398,6 +3410,8 @@ for (const [label, options, exportOptions, expected] of [
   ['balanced empty calendar', { nativeBody: diagnosticEmptyCalendar }, {}, /^No exportable events were found\./],
   ['garbage inside balanced wrapper', { nativeBody: 'BEGIN:VCALENDAR\r\nFICTIONAL_PRIVATE_DETAIL\r\nEND:VCALENDAR\r\n' }, {}, /^Some calendar data could not be read\./],
   ['garbage after calendar version', { nativeBody: diagnosticEmptyCalendar.replace('END:VCALENDAR', 'FICTIONAL_PRIVATE_DETAIL\r\nEND:VCALENDAR') }, {}, /^Some calendar data could not be read\./],
+  ['empty version parameter', { nativeBody: diagnosticEmptyCalendar.replace('VERSION:', 'VERSION;:') }, {}, /^Some calendar data could not be read\./],
+  ['valueless version parameter name', { nativeBody: diagnosticEmptyCalendar.replace('VERSION:', 'VERSION;FICTIONAL_PRIVATE_DETAIL:') }, {}, /^Some calendar data could not be read\./],
   ['bare empty wrapper', { nativeBody: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n' }, {}, /^Some calendar data could not be read\./],
   ['folded calendar version', { nativeBody: diagnosticEmptyCalendar.replace('2.0', '2.\r\n 0') }, {}, /^No exportable events were found\./],
   ['parameterized calendar extension', { nativeBody: diagnosticEmptyCalendar.replace('END:VCALENDAR', 'X-FICTIONAL;LABEL="a:b":sample\r\nEND:VCALENDAR') }, {}, /^No exportable events were found\./],
