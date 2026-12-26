@@ -3588,17 +3588,24 @@ test('explicit-window CLI keeps omission warning separate from JSON', async (t) 
     const original = MoodleClient.prototype.exportCalendarIcs;
     MoodleClient.prototype.exportCalendarIcs = (dest, opt) => original.call({
       sesskey: 'fictional', baseUrl: 'https://fixture.invalid',
-      fetchWithAuth: async () => ({ ok: true, text: async () => ${JSON.stringify(diagnosticGoodCalendar)} }),
+      fetchWithAuth: async () => ({ ok: true, text: async () => dest.includes('no-native')
+        ? ${JSON.stringify(diagnosticEmptyCalendar)} : ${JSON.stringify(diagnosticGoodCalendar)} }),
       getTimeline: async () => [{ id: 99, name: 'Outside fallback fixture', timestart: '2099-01-02T12:00:00Z' }],
       getAssignments: async () => [],
     }, dest, opt);
-    process.argv = [process.execPath, 'bin/vsuee.mjs', 'calendar', '--period', 'monthnow',
-      '--no-assignments', '--export', ...process.argv.slice(1)];
+    const defaultRun = process.argv[1].includes('default-human');
+    process.argv = [process.execPath, 'bin/vsuee.mjs', 'calendar',
+      ...(defaultRun ? [] : ['--period', 'monthnow']), '--no-assignments', '--export', ...process.argv.slice(1)];
     await import('./bin/vsuee.mjs');
   `;
   const human = runVsueeCliFixture(dir, setup, [path.join(dir, 'human.ics')]);
   assert.equal(human.status, 0, human.stderr);
   assert.match(human.stderr, /Fallback events were omitted because the client could not verify the requested period/);
+  assert.match(human.stdout, /^ Source:\s+Moodle iCal Export$/m);
+  assert.doesNotMatch(human.stdout, /Synthesized Schedule/);
+  const standard = runVsueeCliFixture(dir, setup, [path.join(dir, 'default-human.ics')]);
+  assert.equal(standard.status, 0, standard.stderr);
+  assert.match(standard.stdout, /^ Source:\s+Moodle iCal Export \+ Synthesized Schedule$/m);
   const file = path.join(dir, 'machine.ics');
   const json = runVsueeCliFixture(dir, setup, [file, '--json']);
   assert.equal(json.status, 0, json.stderr);
@@ -3609,6 +3616,17 @@ test('explicit-window CLI keeps omission warning separate from JSON', async (t) 
   const content = await fs.readFile(file, 'utf8');
   assert.match(content, /SUMMARY:Native sample/);
   assert.doesNotMatch(content, /Outside fallback fixture/);
+  const prior = path.join(dir, 'no-native.ics');
+  const saved = Buffer.from('fictional saved calendar');
+  await fs.writeFile(prior, saved);
+  const failed = runVsueeCliFixture(dir, setup, [prior, '--json']);
+  assert.equal(failed.status, 1);
+  assert.equal(failed.stdout, '');
+  const error = JSON.parse(failed.stderr);
+  assert.equal(error.error, true);
+  assert.match(error.message, /The export was not written/);
+  assert.match(error.message, /Check the period in Moodle/);
+  assert.deepEqual(await fs.readFile(prior), saved);
 });
 
 const assignmentNoTopic = diagnosticGoodAssignment.replace('<td>Topic</td>', '');

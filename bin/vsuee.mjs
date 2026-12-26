@@ -927,7 +927,10 @@ async function main() {
             console.log(` Saved File:   ${res.savedPath}`);
             console.log(` Total Events: ${res.eventCount} deadlines & quizzes`);
             console.log(` File Size:    ${(res.bytes / 1024).toFixed(1)} KB`);
-            console.log(` Source:       ${res.fetchedFromMoodle ? 'Moodle iCal Export + Synthesized Schedule' : 'VSUEE Synthesized Schedule'}`);
+            const source = res.fetchedFromMoodle
+              ? (period === 'recentupcoming' ? 'Moodle iCal Export + Synthesized Schedule' : 'Moodle iCal Export')
+              : 'VSUEE Synthesized Schedule';
+            console.log(` Source:       ${source}`);
             console.log(`======================================================\n`);
             console.log(`How to import into your calendar:`);
             console.log(` • Apple Calendar: Double-click "${res.savedPath}" or run:`);
