@@ -3563,6 +3563,28 @@ for (const [label, cell, expected] of [
   });
 }
 
+test('calendar keeps the valid same-ID sibling after a truncated due row', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-due-sibling-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, 'out.ics');
+  const privateMarker = 'FICTIONAL_PRIVATE_TRUNCATED_DUE';
+  const truncated = '<tr><td>Topic</td><td><a href="/mod/assign/view.php?id=21">'
+    + privateMarker + '</a></td></tr>';
+  const body = diagnosticGoodAssignment.replace('<table>', '<table>' + truncated);
+  const client = calendarDiagnosticClient({ assignments: { 2: body } });
+  const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+  const ics = await fs.readFile(dest, 'utf8');
+  const lines = ics.split(/\r?\n/);
+  assert.equal(result.eventCount, 1);
+  assert.equal(lines.filter((line) => line === 'BEGIN:VEVENT').length, 1);
+  assert.deepEqual(lines.filter((line) => line.startsWith('DTSTART:')), ['DTSTART:20261212T040000Z']);
+  const summaries = lines.filter((line) => line.startsWith('SUMMARY:'));
+  assert.equal(summaries.length, 1);
+  assert.match(summaries[0], /Surviving task Due$/);
+  assert.ok(!ics.includes(privateMarker));
+  assert.ok(!JSON.stringify(result).includes(privateMarker));
+});
+
 test('valid structured empties remain authoritative when optional HTML has no rows', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-empty-source-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
