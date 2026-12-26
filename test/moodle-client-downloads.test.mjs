@@ -2787,10 +2787,11 @@ test('image extraction reports failed, partial, empty, and cached outcomes accur
   for (const [found, saved, existing, failed, headline] of [
     [2, 0, 0, 2, 'Image extraction failed'],
     [2, 1, 0, 1, 'Image extraction incomplete'],
+    [3, 1, 1, 1, 'Image extraction incomplete'],
     [0, 0, 0, 0, 'No matching images'],
     [2, 0, 2, 0, 'Image extraction completed'],
   ]) {
-    const { stdout } = run(found, saved, existing, failed);
+    const { stdout, result } = run(found, saved, existing, failed);
     assert.ok(stdout.includes(headline + ' for "Fictional lesson"'), stdout);
     assert.match(stdout, new RegExp('Found:\\s+' + found + ' image\\(s\\)'));
     assert.match(stdout, new RegExp('Downloaded:\\s+' + saved + ' new, ' + existing + ' existing'));
@@ -2802,11 +2803,17 @@ test('image extraction reports failed, partial, empty, and cached outcomes accur
       const itemLines = listings[1].split('\n').filter((line) => line.startsWith('  • '));
       assert.equal(itemLines.length, saved + existing);
       assert.ok(itemLines.every((line) => !line.includes('refused-')), listings[1]);
-      assert.ok(itemLines[0].includes('image-0.png'));
+      assert.deepEqual(itemLines, Array.from({ length: saved + existing }, (_, index) =>
+        '  • image-' + index + '.png' + (index >= saved ? ' (cached)' : '')
+      ));
     }
     if (failed) {
       assert.match(stdout, new RegExp('Failed items:\\s+' + failed));
-      assert.ok(stdout.includes('https://example.invalid/refused-0.png: Synthetic image read refused'));
+      assert.doesNotMatch(stdout, /refused-\d+\.png|Synthetic image read refused/);
+      for (const { url, error } of result.errors) {
+        assert.ok(!stdout.includes(url), 'Failed image URL leaked into the summary');
+        assert.ok(!stdout.includes(error), 'Failed image detail leaked into the summary');
+      }
     }
   }
   const { stdout, result } = run(2, 0, 0, 2, ['--json']);
@@ -3000,10 +3007,11 @@ test('images reports incomplete discovery without changing downloads or JSON', a
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const target = 'https://fixture.invalid/course/view.php?id=71';
   const saved = { url: 'https://fixture.invalid/diagram.png', path: 'fictional/diagram.png', skipped: false };
-  function run(images, count, flags = []) {
+  function run(images, count, flags = [], errors = []) {
     const result = {
       title: 'Fictional course', target, destination: 'fictional',
-      totalFound: images.length, downloadCount: images.length, skippedCount: 0, errors: [], images,
+      totalFound: images.length + errors.length, downloadCount: images.length, skippedCount: 0,
+      errors, images: [...images, ...errors],
     };
     const setup = [
       "import assert from 'node:assert/strict';",
@@ -3036,6 +3044,21 @@ test('images reports incomplete discovery without changing downloads or JSON', a
   assert.match(partial, /Scan steps not completed:\s+2/);
   assert.match(partial, /Downloaded:\s+1 new, 0 existing/);
   assert.match(partial, /diagram\.png/);
+  const transferError = {
+    url: 'https://fixture.invalid/FAILED_IMAGE_LOCATION',
+    error: 'FIXTURE_TRANSFER_DETAIL',
+  };
+  const mixed = run([saved], 2, [], [transferError]).stdout;
+  assert.match(mixed, /Image extraction incomplete for "Fictional course"/);
+  assert.match(mixed, /Scan steps not completed:\s+2/);
+  assert.match(mixed, /Failed items:\s+1/);
+  assert.match(mixed, /Downloaded:\s+1 new, 0 existing/);
+  assert.doesNotMatch(mixed, /FAILED_IMAGE_LOCATION|FIXTURE_TRANSFER_DETAIL/);
+  const mixedItems = mixed.split('\n').filter((line) => line.startsWith('  • '));
+  assert.deepEqual(mixedItems, ['  • diagram.png']);
+  const mixedJson = run([saved], 2, ['--json'], [transferError]);
+  assert.deepEqual(JSON.parse(mixedJson.stdout), mixedJson.result);
+
   const empty = run([], 0).stdout;
   assert.match(empty, /No matching images for "Fictional course"/);
   assert.doesNotMatch(empty, /Scan steps not completed/);

@@ -2339,9 +2339,6 @@ ${progArgsXml}
           console.log(`Downloaded:    ${result.downloadCount} new, ${result.skippedCount} existing`);
           if (result.errors.length > 0) {
             console.log(`Failed items:  ${result.errors.length}`);
-            for (const err of result.errors) {
-              console.log(`  - ${err.url}: ${err.error}`);
-            }
           }
           const images = (result.images ?? []).filter((img) => !img.error);
           if (images.length > 0) {
