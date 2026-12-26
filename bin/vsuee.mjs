@@ -1872,6 +1872,10 @@ async function main() {
         let md = '';
         const mdCell = value => String(value).replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
         const mdLabel = value => String(value).replace(/[\r\n]+/g, ' ').replace(/[\\`*_{}\[\]<>#!~&|$]/g, '\\$&');
+        // A quoted summary starts a Markdown block; prevent list and thematic-break markers.
+        const mdSummary = value => mdLabel(value).trimStart()
+          .replace(/^-(?=(?:[ \t]*-){2,}[ \t]*$)|^[-+](?=[ \t]|$)/, '\\$&')
+          .replace(/^(\d{1,9})([.)])(?=[ \t]|$)/, '$1\\$2');
         if (courseId) {
           const c = await client.getCourseContents(courseId, { requireMatchingCourseView: true });
           md += `# ${mdLabel(c.title)} (ID: ${c.id})\n\n`;
@@ -1900,7 +1904,7 @@ async function main() {
 
           for (const s of c.sections) {
             md += `## Section ${s.number}: ${mdLabel(s.name)}${s.hidden ? ' *(Hidden)*' : ''}\n\n`;
-            if (s.summary) md += `> ${mdLabel(s.summary)}\n\n`;
+            if (s.summary) md += `> ${mdSummary(s.summary)}\n\n`;
             if (s.activities.length === 0) {
               md += `*(No activities)*\n\n`;
             }

@@ -20,6 +20,7 @@ const mock = [
   "if (!catalogCases.includes(process.env.CASE)) MoodleClient.prototype.getCourses = async ({ all } = {}) => all ? Object.values(cases) : [cases[42]];",
   "MoodleClient.prototype.callAjax = async () => { if (process.env.CASE === 'catalog-authoritative-empty') return { courses: [] }; if (process.env.CASE === 'catalog-invalid-id') return { courses: [{id:42,fullname:'Visible Course'}, {fullname:'Unverified Course'}] }; if (process.env.CASE === 'catalog-bad-date') return { courses: [{id:42,fullname:'Visible Course'}, {id:43,fullname:'Hidden Course',enddate:'bad'}] }; if (process.env.CASE === 'catalog-null-record') return { courses: [{id:42,fullname:'Visible Course'}, null] }; if (process.env.CASE === 'catalog-filter-hidden') return { courses: [{id:42,fullname:'Visible Course'}, {id:43,fullname:'Hidden Course',hidden:true}] }; if (process.env.CASE === 'catalog-primitive') return { courses: [{id:[42],fullname:'Array ID'}, {id:{toString:null},fullname:'Object ID'}, {id:42,fullname:'Visible Course'}] }; throw Error('Offline synthetic catalog'); };",
   "MoodleClient.prototype.getCourseContents = async id => ({ id, title: cases[id].fullname, url: cases[id].viewurl, sections: process.env.CASE === 'markdown-labels' ? [{\"number\":1,\"name\":\"Week [one]\\r\\n# Injected section\",\"hidden\":true,\"summary\":\"Summary <tag> &entity; {x} ! | $5\",\"activities\":[{\"name\":\"Lecture 1\\n## Injected activity\",\"type\":\"resource\",\"fileType\":\"pdf\",\"completed\":true,\"description\":\"Note `literal` \\\\path\\n# Injected note\",\"availability\":\"Until *Friday*\\r\\n## Injected limit\",\"link\":\"https://example.invalid/resource\"}]}] : [] });",
+  "if (process.env.CASE === 'markdown-block-summaries') MoodleClient.prototype.getCourseContents = async id => ({ id, title: cases[id].fullname, url: cases[id].viewurl, sections: [{\"number\":1,\"name\":\"Synthetic section 1\",\"summary\":\"---\",\"activities\":[]},{\"number\":2,\"name\":\"Synthetic section 2\",\"summary\":\"- item\",\"activities\":[]},{\"number\":3,\"name\":\"Synthetic section 3\",\"summary\":\"+ item\",\"activities\":[]},{\"number\":4,\"name\":\"Synthetic section 4\",\"summary\":\"1. item\",\"activities\":[]},{\"number\":5,\"name\":\"Synthetic section 5\",\"summary\":\"2) item\",\"activities\":[]},{\"number\":6,\"name\":\"Synthetic section 6\",\"summary\":\"- - -\",\"activities\":[]},{\"number\":7,\"name\":\"Synthetic section 7\",\"summary\":\"    ---\",\"activities\":[]},{\"number\":8,\"name\":\"Synthetic section 8\",\"summary\":\"A - B + C. D\",\"activities\":[]},{\"number\":9,\"name\":\"Synthetic section 9\",\"summary\":\"-5°C\",\"activities\":[]},{\"number\":10,\"name\":\"Synthetic section 10\",\"summary\":\"1.25\",\"activities\":[]}] });",
   'MoodleClient.prototype.fetchWithAuth = async function (value) {',
   '  const url = new URL(value);',
   "  if (url.pathname === '/my/') { const mode = process.env.CASE; if (mode === 'catalog-refused') return new Response('Synthetic refusal', { status: 503 }); if (mode === 'catalog-login') return new Response('<form><input name=\"logintoken\"></form>'); if (mode === 'catalog-fallback-hidden') return new Response('<template><a href=\"/course/view.php?id=43\">Hidden fallback course</a></template>'); if (mode === 'catalog-authoritative-empty') return new Response('<a href=\"/course/view.php?id=43\">Hidden fallback course</a>'); if (mode === 'catalog-unknown') return new Response('<body>Unknown catalog layout</body>'); }",
@@ -147,6 +148,17 @@ test('scoped export keeps multiline Markdown labels literal', () => {
   assert.ok(lines.includes("  - *Note:* Note \\`literal\\` \\\\path \\# Injected note"));
   assert.ok(lines.includes("  - *Restriction:* Until \\*Friday\\* \\#\\# Injected limit"));
   assert.doesNotMatch(md, /^#{1,6} Injected/m);
+  assert.match(md, /Visible deadline \| 7 February 2027 \| Not submitted/);
+  assert.ok(!md.includes(warning));
+});
+test('scoped export keeps block-like section summaries as literal text', () => {
+  const md = run('markdown-block-summaries', ['--course', '42']);
+  const expected = ["> \\---","> \\- item","> \\+ item","> 1\\. item","> 2\\) item","> \\- - -","> \\---","> A - B + C. D","> -5°C","> 1.25"];
+  const lines = md.split(/\r?\n/);
+  assert.deepEqual(lines.filter(line => line.startsWith('> ')), expected);
+  for (let n = 1; n <= expected.length; n++) {
+    assert.ok(lines.includes('## Section ' + n + ': Synthetic section ' + n));
+  }
   assert.match(md, /Visible deadline \| 7 February 2027 \| Not submitted/);
   assert.ok(!md.includes(warning));
 });
