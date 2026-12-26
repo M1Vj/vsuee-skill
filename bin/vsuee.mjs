@@ -913,7 +913,7 @@ async function main() {
             console.log(JSON.stringify(res, null, 2));
           } else {
             if (res.nativeCalendarMalformed) {
-              console.warn('The native calendar was malformed. Only synthesized schedule rows were exported.');
+              console.warn('Some native calendar data was malformed. The export includes only usable events.');
             }
             if (res.skippedUnresolvedCalendarTimes) {
               console.warn(`Skipped ${res.skippedUnresolvedCalendarTimes} calendar event(s) with unresolved time information.`);
