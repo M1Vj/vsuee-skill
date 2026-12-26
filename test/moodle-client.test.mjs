@@ -4,6 +4,85 @@ import os from 'node:os';
 import path from 'node:path';
 import fsSync from 'node:fs';
 import { MoodleClient, expandHome, getMimeType } from '../lib/moodle-client.mjs';
+import { installSubmissionFixture, assertSubmissionReport } from './submission-report-fixture.mjs';
+
+const forumFixtureRow = '<tr class="discussion fixture"><td class="topic"><a href="/mod/forum/discuss.php?d=7&amp;x=1">Fixture &amp; Topic</a></td><td class="author"><a>Fixture author</a></td><td class="replies"><a>2</a></td><td class="lastpost"><a>Fixture last post</a></td></tr>';
+const forumFixturePager = '<a href="/mod/forum/view.php?id=77&amp;page=2">Next page</a>';
+const forumFixtureHeader = '<h2>Fixture forum</h2><div id="intro">Fixture intro</div>';
+const forumFixtureUrl = 'https://example.invalid/mod/forum/view.php?id=77';
+const forumFixturePages = {
+  paged: { status: 200, html: forumFixtureHeader + '<table>' + forumFixtureRow + '</table>' + forumFixturePager, count: 1 },
+  emptyPager: { status: 200, html: forumFixtureHeader + '<table></table>' + forumFixturePager, count: 0 },
+  unknown: { status: 200, html: forumFixtureHeader + '<section>Unrecognized synthetic listing</section>', count: 0 },
+  single: { status: 200, html: forumFixtureHeader + '<table>' + forumFixtureRow + '</table>', count: 1 },
+  loggedOut: { status: 200, html: '<form><input name="logintoken"></form>', error: 'Session expired while fetching snapshot data.' },
+  refused: { status: 503, html: 'Synthetic refusal', error: 'Failed to load forum 77 (HTTP 503)' },
+};
+for (const [fixtureName, fixture] of Object.entries(forumFixturePages)) {
+  for (const json of [false, true]) {
+    test(`forum ${fixtureName}: ${json ? 'JSON' : 'text'} reports retrieved-page coverage without another request`, async () => {
+      const {spawnSync} = await import('node:child_process');
+      const {fileURLToPath} = await import('node:url');
+      const home = fsSync.mkdtempSync(path.join(os.tmpdir(), 'vsuee-forum-coverage-'));
+      try {
+        const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+        const client = new URL('../lib/moodle-client.mjs', import.meta.url);
+        const argv = [process.execPath, fileURLToPath(cli), 'forum', '--id', '77', ...(json ? ['--json'] : [])];
+        const code = [
+          "import {writeSync} from 'node:fs'; import net from 'node:net';",
+          "let calls=0, unexpected=0; const deny=()=>{unexpected++;throw Error('Unexpected fixture network');};",
+          "globalThis.fetch=deny; net.Socket.prototype.connect=deny;",
+          "process.on('exit',()=>writeSync(2,'\\nFORUM_FIXTURE_CALLS='+calls+';UNEXPECTED='+unexpected+'\\n'));",
+          'const {MoodleClient}=await import('+JSON.stringify(client.href)+');',
+          "MoodleClient.prototype.init=async function(){this.baseUrl='https://example.invalid';};",
+          'MoodleClient.prototype.fetchWithAuth=async url=>{calls++;if(url!=='+JSON.stringify(forumFixtureUrl)+'){unexpected++;throw Error(\'Unexpected fixture route\');}return new Response('+JSON.stringify(fixture.html)+',{status:'+fixture.status+'});};',
+          'process.argv='+JSON.stringify(argv)+'; await import('+JSON.stringify(cli.href)+');',
+        ].join('\n');
+        const env={HOME:home,USERPROFILE:home,TMPDIR:home,VSUEE_SKIP_LIVE:'1'};
+        for(const k of ['PATH','Path','SystemRoot','ComSpec'])if(process.env[k]!==undefined)env[k]=process.env[k];
+        const result=spawnSync(process.execPath,['--input-type=module','--eval',code],{cwd:home,env,encoding:'utf8',timeout:10000});
+        assert.ifError(result.error); assert.equal(result.signal,null);
+        assert.equal((result.stderr.match(/FORUM_FIXTURE_CALLS=1;UNEXPECTED=0/g)||[]).length,1,result.stderr);
+        const stderr=result.stderr.replace(/\nFORUM_FIXTURE_CALLS=1;UNEXPECTED=0\n/,'').trim();
+        assert.doesNotMatch(stderr,/Unexpected fixture|Synthetic refusal/);
+        if(fixture.error){
+          assert.equal(result.status,1,stderr); assert.equal(result.stdout.trim(),'');
+          if(json) assert.deepEqual(JSON.parse(stderr),{error:true,message:fixture.error});
+          else assert.equal(stderr,'[VSUEE Error] '+fixture.error);
+          return;
+        }
+        assert.equal(result.status,0,stderr); assert.equal(stderr,'');
+        const expected=fixture.count?[{topic:'Fixture & Topic',link:'/mod/forum/discuss.php?d=7&x=1',author:'Fixture author',replies:'2',lastPost:'Fixture last post'}]:[];
+        if(json){
+          assert.deepEqual(JSON.parse(result.stdout),{id:'77',title:'Fixture forum',url:forumFixtureUrl,intro:'Fixture intro',discussions:expected,coverage:{scope:'retrieved_page',pagesFetched:1,complete:null}});
+        }else{
+          assert.match(result.stdout,/Forum coverage: retrieved page only; completeness unknown\./);
+          assert.match(result.stdout,/Fixture forum \(ID: 77\)/); assert.match(result.stdout,/Fixture intro/);
+          assert.doesNotMatch(result.stdout,/No discussion topics or announcements posted yet\.|Discussions \(/);
+          if(fixture.count){
+            assert.match(result.stdout,/Discussions parsed on retrieved page \(1\):/);
+            assert.match(result.stdout,/Fixture & Topic/); assert.match(result.stdout,/Author:\s+Fixture author/);
+            assert.match(result.stdout,/Replies:\s+2/); assert.match(result.stdout,/Last:\s+Fixture last post/);
+            assert.match(result.stdout,/Link:\s+\/mod\/forum\/discuss\.php\?d=7&x=1/);
+          }else{
+            assert.match(result.stdout,/No discussion rows were parsed on the retrieved page\./);
+            assert.doesNotMatch(result.stdout,/Fixture & Topic|Next page/);
+          }
+        }
+      } finally { fsSync.rmSync(home,{recursive:true,force:true}); }
+    });
+  }
+}
+
+for (const mode of ['mixed', 'failed', 'healthy']) {
+  test('submission report keeps exact inspected and unavailable rows (' + mode + ')', async () => {
+    const client = new MoodleClient({ baseUrl: 'https://example.invalid' });
+    const { ids, inspected, forbidden } = installSubmissionFixture(client, mode);
+    assertSubmissionReport(await client.getCourseSubmissions(42, { concurrency: 2 }), mode);
+    assert.deepEqual(inspected.sort((a, b) => a - b), ids);
+    assert.deepEqual(forbidden, []);
+  });
+}
 
 test('MoodleClient session management and headers', async () => {
   const client = new MoodleClient();
@@ -703,6 +782,32 @@ test('touch and HTML scrapers reject login pages containing logintoken', async (
   await assert.rejects(client.getForumDiscussions(1), /Session expired/);
   await assert.rejects(client.getUrlDetails(1), /Session expired/);
   await assert.rejects(client.getGrades(1), /Session expired/);
+});
+
+test('gradebook zero recognized data rows disclose unverified coverage without guessing emptiness', async () => {
+  const client = new MoodleClient({ baseUrl: 'https://grades-fixture.invalid' });
+  const warning = "No recognizable grade rows were returned. The gradebook may be unavailable or its layout may have changed; try again or check Moodle directly.";
+  let html = '<h1>Grade report temporarily unavailable</h1>';
+  const calls = [];
+  client.fetchWithAuth = async url => { calls.push(url); return { ok: true, status: 200, text: async () => html }; };
+  const overview = 'https://grades-fixture.invalid/grade/report/overview/index.php';
+  const course = 'https://grades-fixture.invalid/grade/report/user/index.php?id=8121';
+  for (const [courseId, url] of [[null, overview], [8121, course]]) {
+    assert.deepEqual(await client.getGrades(courseId), { courseId, url, table: [], coverage: 'unverified', warning });
+    assert.equal(calls.at(-1), url);
+  }
+  html = '<table><tr><th>Course</th><th>Grade</th></tr><tr><td> </td><td> </td></tr></table>';
+  assert.deepEqual(await client.getGrades(), { courseId: null, url: overview, table: [['Course','Grade']], coverage: 'unverified', warning });
+  html = '<table><tr><th>Course</th><th>Grade</th></tr><tr><TH>Fictional assignment</TH><TD>Recorded</TD></tr></table>';
+  assert.deepEqual(await client.getGrades(8121), { courseId: 8121, url: course, table: [['Course','Grade'],['Fictional assignment','Recorded']] });
+  html = '<table><tr><th>Course</th><th>Grade</th></tr><tr><th scope="row">Fictional pending</th><td>&nbsp;</td></tr></table>';
+  assert.deepEqual(await client.getGrades(), { courseId: null, url: overview, table: [['Course','Grade'],['Fictional pending','&nbsp;']], coverage: 'unverified', warning });
+  html = '<table><tr><th>Course</th><th>Grade</th></tr><tr><TH scope="row">Fictional zero</TH><TD>0</TD></tr></table>';
+  assert.deepEqual(await client.getGrades(8121), { courseId: 8121, url: course, table: [['Course','Grade'],['Fictional zero','0']] });
+  client.fetchWithAuth = async () => ({ ok: false, status: 503 });
+  await assert.rejects(client.getGrades(), /Failed to fetch grades \(HTTP 503\)/);
+  client.fetchWithAuth = async () => ({ ok: true, status: 200, text: async () => '<form action="/login/index.php"><input name="logintoken" value="synthetic" /></form>' });
+  await assert.rejects(client.getGrades(8121), /Session expired/);
 });
 
 test('HTML parsers decode entities/&amp;, scope section hidden flag to header, and support custom baseUrl', async () => {

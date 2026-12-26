@@ -14,11 +14,12 @@ const mock = [
   'import { MoodleClient } from ' + JSON.stringify(clientUrl) + ';',
   "globalThis.fetch = async () => { throw Error('Unexpected network'); };",
   "const cases = { '42': { id: 42, fullname: 'Visible Course', viewurl: 'https://example.invalid/course/42' }, '43': { id: 43, fullname: 'Hidden Course', viewurl: 'https://example.invalid/course/43', hidden: true } };",
+  "if (process.env.CASE === 'markdown-labels') Object.assign(cases[42], {\"fullname\":\"Proof ] by **cases**\",\"shortname\":\"CS_101\\n## Injected code\"});",
   'MoodleClient.prototype.init = async function () { this.baseUrl = "https://example.invalid"; };',
   "const catalogCases = ['catalog-refused', 'catalog-login', 'catalog-authoritative-empty', 'catalog-unknown', 'catalog-invalid-id', 'catalog-fallback-hidden', 'catalog-bad-date', 'catalog-null-record', 'catalog-filter-hidden', 'catalog-primitive'];",
   "if (!catalogCases.includes(process.env.CASE)) MoodleClient.prototype.getCourses = async ({ all } = {}) => all ? Object.values(cases) : [cases[42]];",
   "MoodleClient.prototype.callAjax = async () => { if (process.env.CASE === 'catalog-authoritative-empty') return { courses: [] }; if (process.env.CASE === 'catalog-invalid-id') return { courses: [{id:42,fullname:'Visible Course'}, {fullname:'Unverified Course'}] }; if (process.env.CASE === 'catalog-bad-date') return { courses: [{id:42,fullname:'Visible Course'}, {id:43,fullname:'Hidden Course',enddate:'bad'}] }; if (process.env.CASE === 'catalog-null-record') return { courses: [{id:42,fullname:'Visible Course'}, null] }; if (process.env.CASE === 'catalog-filter-hidden') return { courses: [{id:42,fullname:'Visible Course'}, {id:43,fullname:'Hidden Course',hidden:true}] }; if (process.env.CASE === 'catalog-primitive') return { courses: [{id:[42],fullname:'Array ID'}, {id:{toString:null},fullname:'Object ID'}, {id:42,fullname:'Visible Course'}] }; throw Error('Offline synthetic catalog'); };",
-  "MoodleClient.prototype.getCourseContents = async id => ({ id, title: cases[id].fullname, url: cases[id].viewurl, sections: [] });",
+  "MoodleClient.prototype.getCourseContents = async id => ({ id, title: cases[id].fullname, url: cases[id].viewurl, sections: process.env.CASE === 'markdown-labels' ? [{\"number\":1,\"name\":\"Week [one]\\r\\n# Injected section\",\"hidden\":true,\"summary\":\"Summary <tag> &entity; {x} ! | $5\",\"activities\":[{\"name\":\"Lecture 1\\n## Injected activity\",\"type\":\"resource\",\"fileType\":\"pdf\",\"completed\":true,\"description\":\"Note `literal` \\\\path\\n# Injected note\",\"availability\":\"Until *Friday*\\r\\n## Injected limit\",\"link\":\"https://example.invalid/resource\"}]}] : [] });",
   'MoodleClient.prototype.fetchWithAuth = async function (value) {',
   '  const url = new URL(value);',
   "  if (url.pathname === '/my/') { const mode = process.env.CASE; if (mode === 'catalog-refused') return new Response('Synthetic refusal', { status: 503 }); if (mode === 'catalog-login') return new Response('<form><input name=\"logintoken\"></form>'); if (mode === 'catalog-fallback-hidden') return new Response('<template><a href=\"/course/view.php?id=43\">Hidden fallback course</a></template>'); if (mode === 'catalog-authoritative-empty') return new Response('<a href=\"/course/view.php?id=43\">Hidden fallback course</a>'); if (mode === 'catalog-unknown') return new Response('<body>Unknown catalog layout</body>'); }",
@@ -131,6 +132,31 @@ test('default catalog includes only the visible course and deadline', () => {
   const md = run('healthy', []);
   assert.match(md, /Visible deadline \| 7 February 2027/);
   assert.doesNotMatch(md, /Hidden Course|Hidden deadline/);
+  assert.ok(!md.includes(warning));
+});
+test('scoped export keeps multiline Markdown labels literal', () => {
+  const md = run('markdown-labels', ['--course', '42']);
+  const file = run('markdown-labels', ['--course', '42'], true);
+  assert.equal(file.trimEnd(), md.trimEnd());
+  const lines = md.split(/\r?\n/);
+  assert.ok(lines.includes("# Proof \\] by \\*\\*cases\\*\\* (ID: 42)"));
+  assert.ok(lines.includes("Portal Link: [Proof \\] by \\*\\*cases\\*\\*](https://example.invalid/course/42)"));
+  assert.ok(lines.includes("## Section 1: Week \\[one\\] \\# Injected section *(Hidden)*"));
+  assert.ok(lines.includes("> Summary \\<tag\\> \\&entity; \\{x\\} \\! \\| \\$5"));
+  assert.ok(lines.includes("- [x] **[RESOURCE:PDF]** Lecture 1 \\#\\# Injected activity ([Link](https://example.invalid/resource))"));
+  assert.ok(lines.includes("  - *Note:* Note \\`literal\\` \\\\path \\# Injected note"));
+  assert.ok(lines.includes("  - *Restriction:* Until \\*Friday\\* \\#\\# Injected limit"));
+  assert.doesNotMatch(md, /^#{1,6} Injected/m);
+  assert.match(md, /Visible deadline \| 7 February 2027 \| Not submitted/);
+  assert.ok(!md.includes(warning));
+});
+test('catalog export keeps multiline Markdown labels and codes literal', () => {
+  const md = run('markdown-labels', []);
+  const lines = md.split(/\r?\n/);
+  assert.ok(lines.includes("### [Proof \\] by \\*\\*cases\\*\\*](https://example.invalid/course/42)"));
+  assert.ok(lines.includes("- **Code:** CS\\_101 \\#\\# Injected code"));
+  assert.doesNotMatch(md, /^#{1,6} Injected/m);
+  assert.match(md, /Visible deadline \| 7 February 2027/);
   assert.ok(!md.includes(warning));
 });
 test('all catalog includes both course deadlines once', () => {

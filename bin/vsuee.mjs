@@ -834,10 +834,11 @@ async function main() {
           console.log(` URL:   ${forum.url}`);
           console.log(`======================================================\n`);
           if (forum.intro) console.log(`${forum.intro}\n`);
+          console.log('Forum coverage: retrieved page only; completeness unknown.');
           if (forum.discussions.length === 0) {
-            console.log('No discussion topics or announcements posted yet.');
+            console.log('No discussion rows were parsed on the retrieved page.');
           } else {
-            console.log(`Discussions (${forum.discussions.length}):`);
+            console.log(`Discussions parsed on retrieved page (${forum.discussions.length}):`);
             for (const d of forum.discussions) {
               console.log(`• ${d.topic}`);
               console.log(`  Author:   ${d.author}`);
@@ -1208,9 +1209,18 @@ async function main() {
             if (report.overdue > 0) {
               console.log(` Overdue:   ${report.overdue} [!]`);
             }
+            if (report.unavailable > 0) {
+              console.log(` Unavailable: ${report.unavailable}`);
+            }
             console.log('-------------------------------------\n');
 
             for (const sub of report.submissions) {
+              if (Object.hasOwn(sub, 'error')) {
+                console.log(`• [UNAVAILABLE] ${sub.name} (ID: ${sub.id})`);
+                console.log('  Status could not be inspected.');
+                console.log(`  Inspect:   vsuee submission ${sub.id}\n`);
+                continue;
+              }
               const subBadge = sub.isSubmitted ? '[SUBMITTED]' : (sub.isOverdue ? '[OVERDUE]' : '[PENDING]');
               const gradeBadge = sub.isGraded ? `[GRADE: ${sub.grade || 'Graded'}]` : `[${sub.gradingStatus}]`;
               console.log(`• ${subBadge} ${gradeBadge} ${sub.name} (ID: ${sub.id})`);
@@ -1506,6 +1516,7 @@ async function main() {
           for (const row of report.table) {
             console.log(row.join(' | '));
           }
+          if (report.warning) console.log(`Warning: ${report.warning}`);
           console.log('----------------------------------------------------\n');
         }
         break;
@@ -1860,10 +1871,11 @@ async function main() {
 
         let md = '';
         const mdCell = value => String(value).replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+        const mdLabel = value => String(value).replace(/[\r\n]+/g, ' ').replace(/[\\`*_{}\[\]<>#!~&|$]/g, '\\$&');
         if (courseId) {
           const c = await client.getCourseContents(courseId, { requireMatchingCourseView: true });
-          md += `# ${c.title} (ID: ${c.id})\n\n`;
-          md += `Portal Link: [${c.title}](${c.url})\n\n`;
+          md += `# ${mdLabel(c.title)} (ID: ${c.id})\n\n`;
+          md += `Portal Link: [${mdLabel(c.title)}](${c.url})\n\n`;
 
           let failed = false;
           try {
@@ -1887,8 +1899,8 @@ async function main() {
           if (failed) md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
 
           for (const s of c.sections) {
-            md += `## Section ${s.number}: ${s.name}${s.hidden ? ' *(Hidden)*' : ''}\n\n`;
-            if (s.summary) md += `> ${s.summary}\n\n`;
+            md += `## Section ${s.number}: ${mdLabel(s.name)}${s.hidden ? ' *(Hidden)*' : ''}\n\n`;
+            if (s.summary) md += `> ${mdLabel(s.summary)}\n\n`;
             if (s.activities.length === 0) {
               md += `*(No activities)*\n\n`;
             }
@@ -1896,9 +1908,9 @@ async function main() {
               const check = a.completed ? 'x' : ' ';
               const type = a.fileType ? `${a.type.toUpperCase()}:${a.fileType.toUpperCase()}` : a.type.toUpperCase();
               const link = a.link ? `([Link](${a.link}))` : '';
-              md += `- [${check}] **[${type}]** ${a.name} ${link}\n`;
-              if (a.description) md += `  - *Note:* ${a.description}\n`;
-              if (a.availability) md += `  - *Restriction:* ${a.availability}\n`;
+              md += `- [${check}] **[${mdLabel(type)}]** ${mdLabel(a.name)} ${link}\n`;
+              if (a.description) md += `  - *Note:* ${mdLabel(a.description)}\n`;
+              if (a.availability) md += `  - *Restriction:* ${mdLabel(a.availability)}\n`;
             }
             md += '\n';
           }
@@ -1970,9 +1982,9 @@ async function main() {
 
           for (const c of courses) {
             const prog = c.hasprogress && c.progress !== null ? ` — Progress: ${Math.round(c.progress)}%` : '';
-            md += `### [${c.fullname}](${c.viewurl})${prog}\n`;
+            md += `### [${mdLabel(c.fullname)}](${c.viewurl})${prog}\n`;
             md += `- **ID:** ${c.id}\n`;
-            if (c.shortname) md += `- **Code:** ${c.shortname}\n`;
+            if (c.shortname) md += `- **Code:** ${mdLabel(c.shortname)}\n`;
             if (c.hidden) md += `- **Status:** Hidden from view\n`;
             md += '\n';
           }
