@@ -802,6 +802,12 @@ test('gradebook zero recognized data rows disclose unverified coverage without g
   assert.deepEqual(await client.getGrades(8121), { courseId: 8121, url: course, table: [['Course','Grade'],['Fictional assignment','Recorded']] });
   html = '<table><tr><th>Course</th><th>Grade</th></tr><tr><th scope="row">Fictional pending</th><td>&nbsp;</td></tr></table>';
   assert.deepEqual(await client.getGrades(), { courseId: null, url: overview, table: [['Course','Grade'],['Fictional pending','&nbsp;']], coverage: 'unverified', warning });
+  for (const entity of ['&emsp;', '&ensp;', '&thinsp;', '&NonBreakingSpace;', '&Tab;', '&#160;', '&#x2003;']) {
+    html = '<table><tr><th scope="row">Fictional pending</th><td>' + entity + '</td></tr></table>';
+    assert.deepEqual(await client.getGrades(8121), { courseId: 8121, url: course, table: [['Fictional pending', entity]], coverage: 'unverified', warning });
+  }
+  html = '<table><tr><th scope="row">Fictional literal</th><td>&amp;emsp;</td></tr></table>';
+  assert.deepEqual(await client.getGrades(), { courseId: null, url: overview, table: [['Fictional literal','&amp;emsp;']] });
   html = '<table><tr><th>Course</th><th>Grade</th></tr><tr><TH scope="row">Fictional zero</TH><TD>0</TD></tr></table>';
   assert.deepEqual(await client.getGrades(8121), { courseId: 8121, url: course, table: [['Course','Grade'],['Fictional zero','0']] });
   client.fetchWithAuth = async () => ({ ok: false, status: 503 });

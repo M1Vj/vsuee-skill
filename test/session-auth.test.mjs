@@ -907,6 +907,18 @@ test('grades CLI discloses unverified grade rows in text and machine-readable ou
   const noData=JSON.parse(runGrades(['grades','--json'],entityBlank));
   assert.equal(noData.coverage,'unverified');assert.equal(noData.warning,warning);
   assert.deepEqual(noData.table,[['Course','Grade'],['Fictional pending','&nbsp;']]);
+  for (const entity of ['&emsp;', '&#x2003;']) {
+    const blank='<table><tr><th scope="row">Fictional pending</th><td>'+entity+'</td></tr></table>';
+    assert.ok(runGrades(['grades','--course','8121'],blank).includes(warning));
+    const report=JSON.parse(runGrades(['grades','--course','8121','--json'],blank));
+    assert.equal(report.coverage,'unverified');assert.equal(report.warning,warning);
+    assert.deepEqual(report.table,[['Fictional pending',entity]]);
+  }
+  const literal='<table><tr><th>Fictional literal</th><td>&amp;emsp;</td></tr></table>';
+  assert.ok(!runGrades(['grades'],literal).includes(warning));
+  const literalReport=JSON.parse(runGrades(['grades','--json'],literal));
+  assert.deepEqual(literalReport.table,[['Fictional literal','&amp;emsp;']]);
+  assert.equal(Object.hasOwn(literalReport,'coverage'),false);
   const zero='<table><tr><th>Course</th><th>Grade</th></tr><tr><TH scope="row">Fictional zero</TH><TD>0</TD></tr></table>';
   const zeroText=runGrades(['grades'],zero);
   assert.match(zeroText,/Fictional zero \| 0/);assert.ok(!zeroText.includes(warning));
