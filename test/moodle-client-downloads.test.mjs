@@ -3464,6 +3464,53 @@ for (const [label, options, expected] of [
   });
 }
 
+const scopedEmptyAssignmentPage = '<body id="page-mod-assign-index" class="course-2">'
+  + '<div class="alert-danger">There are no Assignments in this course</div></body>';
+const scopedTimelineEvent = { id: 70, name: 'Fictional scoped event', timestart: 1797048000 };
+const malformedTimelineCourse = { id: 'FICTIONAL_PRIVATE_DETAIL' };
+
+for (const [label, course, expected] of [
+  ['malformed supplied course', malformedTimelineCourse, /^Some calendar data could not be read\./],
+  ['absent course', undefined, /^No exportable events were found\./],
+  ['valid different course', { id: 3 }, /^No exportable events were found\./],
+]) {
+  test('course-scoped timeline distinguishes ' + label, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-scope-identity-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const dest = path.join(dir, 'prior.ics');
+    const prior = Buffer.from('fictional prior calendar');
+    await fs.writeFile(dest, prior);
+    const client = calendarDiagnosticClient({
+      assignments: { 2: scopedEmptyAssignmentPage },
+      timelineRows: [{ ...scopedTimelineEvent, course }],
+    });
+    await assert.rejects(client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 }), (error) => {
+      assert.match(error.message, expected);
+      assert.doesNotMatch(error.message, /FICTIONAL_PRIVATE_DETAIL/);
+      return true;
+    });
+    assert.deepEqual(await fs.readFile(dest), prior);
+  });
+}
+
+test('course-scoped timeline salvages a usable sibling beside malformed course data', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-scope-sibling-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const dest = path.join(dir, 'clean.ics');
+  const client = calendarDiagnosticClient({
+    assignments: { 2: scopedEmptyAssignmentPage },
+    timelineRows: [
+      { ...scopedTimelineEvent, course: malformedTimelineCourse, name: 'FICTIONAL_PRIVATE_DETAIL' },
+      { ...scopedTimelineEvent, course: { id: 2, fullname: 'Selected course' } },
+    ],
+  });
+  const result = await client.exportCalendarIcs(dest, { period: 'monthnow', courseId: 2 });
+  assert.equal(result.eventCount, 1);
+  const resultText = await fs.readFile(dest, 'utf8');
+  assert.match(resultText, /SUMMARY:\[Selected course\] Fictional scoped event/);
+  assert.doesNotMatch(resultText, /FICTIONAL_PRIVATE_DETAIL/);
+});
+
 test('calendar without a version salvages a usable native event and reports malformed source', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-calendar-unversioned-salvage-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
