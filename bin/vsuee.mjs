@@ -79,6 +79,7 @@ Options:
   --search <term>            Search courses by code or title
   --export, -e <file>        Export calendar schedule to .ics file (for Apple/Google Calendar)
   --period <period>          Calendar period: recentupcoming (default), monthnow, weeknext, custom
+                             Explicit periods omit fallback rows whose range cannot be verified.
   --events <type>            Calendar events scope: all (default), courses, user
   --concurrency, -c <num>    Bounded parallel download streams (default: 4, max: 16)
   --download-rubric          Download attached rubric and guideline files for an assignment
@@ -372,6 +373,40 @@ async function main() {
 
   try {
     if (sessionClearIntent && !clearSession) throw new Error('Usage: vsuee session clear [--json]');
+    let exportCourseId = null;
+    if (command === 'export') {
+      const selectors = [];
+      let sawCommand = false;
+      const outputFlags = new Set(['--out', '--dest', '--file', '-o']);
+      const toggles = new Set(['--all', '-a', '--include-hidden', '--json']);
+      for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (toggles.has(arg)) continue;
+        const flag = arg.split('=', 1)[0];
+        if (outputFlags.has(flag) || flag === '--course') {
+          const value = arg.includes('=') ? arg.slice(flag.length + 1) : args[++i];
+          if (flag === '--course') selectors.push(value);
+          else if (!value || value.startsWith('-')) throw new Error('Specify an export file after the output option.');
+          continue;
+        }
+        if (arg === 'export' && !sawCommand) {
+          sawCommand = true;
+          continue;
+        }
+        // A raw malformed positional value must never disappear into an
+        // unfiltered catalog via the shared command-line fallback.
+        selectors.push(arg);
+      }
+      if (selectors.length > 1) throw new Error('Specify one course ID, using --course or a positional argument.');
+      if (selectors.length) {
+        const value = selectors[0];
+        if (!/^\d+$/.test(value ?? '') || Number(value) < 1 || !Number.isSafeInteger(Number(value))) {
+          throw new Error('Course ID must be a positive integer.');
+        }
+        exportCourseId = String(Number(value));
+      }
+    }
+
     // Local clearing and offline snapshot comparisons do not need session state.
     const liveDiff = command === 'diff' && args.includes('--live');
     if (!clearSession && (command !== 'diff' || liveDiff)) {
@@ -806,10 +841,11 @@ async function main() {
           console.log(` URL:   ${forum.url}`);
           console.log(`======================================================\n`);
           if (forum.intro) console.log(`${forum.intro}\n`);
+          console.log('Forum coverage: retrieved page only; completeness unknown.');
           if (forum.discussions.length === 0) {
-            console.log('No discussion topics or announcements posted yet.');
+            console.log('No discussion rows were parsed on the retrieved page.');
           } else {
-            console.log(`Discussions (${forum.discussions.length}):`);
+            console.log(`Discussions parsed on retrieved page (${forum.discussions.length}):`);
             for (const d of forum.discussions) {
               console.log(`• ${d.topic}`);
               console.log(`  Author:   ${d.author}`);
@@ -885,17 +921,23 @@ async function main() {
             console.log(JSON.stringify(res, null, 2));
           } else {
             if (res.nativeCalendarMalformed) {
-              console.warn('The native calendar was malformed. Only synthesized schedule rows were exported.');
+              console.warn('Some native calendar data was malformed. The export includes only usable events.');
+            }
+            if (res.omittedUnverifiedPeriodFallbackEvents) {
+              console.warn('Fallback events were omitted because the client could not verify the requested period.');
             }
             if (res.skippedUnresolvedCalendarTimes) {
-              console.warn(`Skipped ${res.skippedUnresolvedCalendarTimes} native calendar event(s) with unresolved time information.`);
+              console.warn(`Skipped ${res.skippedUnresolvedCalendarTimes} calendar event(s) with unresolved time information.`);
             }
             console.log(`\n======================================================`);
             console.log(` [✔] Calendar Export Succeeded`);
             console.log(` Saved File:   ${res.savedPath}`);
             console.log(` Total Events: ${res.eventCount} deadlines & quizzes`);
             console.log(` File Size:    ${(res.bytes / 1024).toFixed(1)} KB`);
-            console.log(` Source:       ${res.fetchedFromMoodle ? 'Moodle iCal Export + Synthesized Schedule' : 'VSUEE Synthesized Schedule'}`);
+            const source = res.fetchedFromMoodle
+              ? (period === 'recentupcoming' ? 'Moodle iCal Export + Synthesized Schedule' : 'Moodle iCal Export')
+              : 'VSUEE Synthesized Schedule';
+            console.log(` Source:       ${source}`);
             console.log(`======================================================\n`);
             console.log(`How to import into your calendar:`);
             console.log(` • Apple Calendar: Double-click "${res.savedPath}" or run:`);
@@ -1180,9 +1222,18 @@ async function main() {
             if (report.overdue > 0) {
               console.log(` Overdue:   ${report.overdue} [!]`);
             }
+            if (report.unavailable > 0) {
+              console.log(` Unavailable: ${report.unavailable}`);
+            }
             console.log('-------------------------------------\n');
 
             for (const sub of report.submissions) {
+              if (Object.hasOwn(sub, 'error')) {
+                console.log(`• [UNAVAILABLE] ${sub.name} (ID: ${sub.id})`);
+                console.log('  Status could not be inspected.');
+                console.log(`  Inspect:   vsuee submission ${sub.id}\n`);
+                continue;
+              }
               const subBadge = sub.isSubmitted ? '[SUBMITTED]' : (sub.isOverdue ? '[OVERDUE]' : '[PENDING]');
               const gradeBadge = sub.isGraded ? `[GRADE: ${sub.grade || 'Graded'}]` : `[${sub.gradingStatus}]`;
               console.log(`• ${subBadge} ${gradeBadge} ${sub.name} (ID: ${sub.id})`);
@@ -1478,6 +1529,7 @@ async function main() {
           for (const row of report.table) {
             console.log(row.join(' | '));
           }
+          if (report.warning) console.log(`Warning: ${report.warning}`);
           console.log('----------------------------------------------------\n');
         }
         break;
@@ -1623,7 +1675,7 @@ async function main() {
 
             if (stopped) throw new Error('Snapshot update interrupted before saving.');
 
-            const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
+            const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId, liveRefreshFailures: sm.getLiveRefreshFailures(newSnapshot) });
 
             // Save new snapshot if changes or initial or force
             if (diffResult.hasChanges || diffResult.isInitial || force) {
@@ -1667,7 +1719,20 @@ async function main() {
         const sm = new SyncManager();
         const live = liveDiff;
         const all = args.includes('--all') || args.includes('-a');
-        const courseId = getArg('--course') || getPositionalArg(1);
+        const courseOption = getArg('--course');
+        if (!live && isJson) {
+          // A missing value must not fall back to a positional ID or all saved courses.
+          const flags = args.filter(arg => arg === '--course' || arg.startsWith('--course='));
+          if (flags.length > 1) throw new Error('Invalid course ID. Specify --course at most once.');
+          if (flags.length) {
+            const raw = courseOption?.trim() ?? '';
+            const id = Number(raw);
+            if (!/^\d+$/.test(raw) || !Number.isSafeInteger(id) || id <= 0) {
+              throw new Error('Invalid course ID. Expected a positive integer for --course.');
+            }
+          }
+        }
+        const courseId = courseOption || getPositionalArg(1);
 
         let oldSnapshot;
         let newSnapshot;
@@ -1684,10 +1749,13 @@ async function main() {
           }
         }
 
-        const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
+        const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId, ...(live ? { liveRefreshFailures: sm.getLiveRefreshFailures(newSnapshot) } : {}) });
 
         if (isJson) {
-          console.log(JSON.stringify(diffResult, null, 2));
+          const output = !live && courseId && diffResult.isInitial
+            ? sm.scopeInitialSavedCourseDiff(diffResult, newSnapshot, courseId)
+            : diffResult;
+          console.log(JSON.stringify(output, null, 2));
         } else {
           console.log(sm.formatDiffReport(diffResult, {
             context: 'diff',
@@ -1750,7 +1818,7 @@ async function main() {
               const newSnapshot = await sm.buildSnapshot({ client, includeHidden: all, courseId, baseSnapshot: oldSnapshot, requireCompleteCourses: once });
               waitingForNetwork = false;
               if (!running) return;
-              const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId });
+              const diffResult = sm.diffSnapshots(oldSnapshot, newSnapshot, { courseId, liveRefreshFailures: sm.getLiveRefreshFailures(newSnapshot) });
 
               if (diffResult.hasChanges) {
                 console.log(`\n[ALERT ${nowStr}] Change detected in course contents!`);
@@ -1774,9 +1842,17 @@ async function main() {
                 await save(newSnapshot);
               } else if (diffResult.isInitial) {
                 await save(newSnapshot);
-                console.log(`[${nowStr}] Initial baseline snapshot saved (${newSnapshot.courseCount} courses, ${newSnapshot.totalModules} modules).`);
+                const count = diffResult.unrefreshedCourseCount || 0;
+                const notice = count ? ` ${count} course${count === 1 ? '' : 's'} could not be refreshed. Some data may be stale.` : '';
+                console.log(`[${nowStr}] Initial baseline snapshot saved (${newSnapshot.courseCount} courses, ${newSnapshot.totalModules} modules).${notice}`);
               } else {
-                console.log(`[${nowStr}] Checked ${newSnapshot.courseCount} courses (${newSnapshot.totalModules} modules). No new updates.${once ? '' : ` Next check in ${intervalMins}m.`}`);
+                const next = once ? '' : ` Next check in ${intervalMins}m.`;
+                const count = diffResult.unrefreshedCourseCount || 0;
+                if (count) {
+                  console.log(`[${nowStr}] No changes in available data. ${count} course${count === 1 ? '' : 's'} could not be refreshed. Some data may be stale.${next}`);
+                } else {
+                  console.log(`[${nowStr}] Checked ${newSnapshot.courseCount} courses (${newSnapshot.totalModules} modules). No new updates.${next}`);
+                }
               }
             });
           } catch (err) {
@@ -1810,35 +1886,46 @@ async function main() {
       }
 
       case 'export': {
-        const courseId = getArg('--course') || getPositionalArg(1);
+        const courseId = exportCourseId;
         const outFile = getArg('--out') || getArg('--dest') || getArg('--file') || getArg('-o');
-        const all = args.includes('--all') || args.includes('-a');
+        const all = args.includes('--all') || args.includes('-a') || args.includes('--include-hidden');
 
         let md = '';
+        const mdCell = value => String(value).replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+        const mdLabel = value => String(value).replace(/[\r\n]+/g, ' ').replace(/[\\`*_{}\[\]<>#!~&|$]/g, '\\$&');
+        // A quoted summary starts a Markdown block; prevent list and thematic-break markers.
+        const mdSummary = value => mdLabel(value).trimStart()
+          .replace(/^-(?=(?:[ \t]*-){2,}[ \t]*$)|^[-+](?=[ \t]|$)/, '\\$&')
+          .replace(/^(\d{1,9})([.)])(?=[ \t]|$)/, '$1\\$2');
         if (courseId) {
-          const c = await client.getCourseContents(courseId);
-          md += `# ${c.title} (ID: ${c.id})\n\n`;
-          md += `Portal Link: [${c.title}](${c.url})\n\n`;
+          const c = await client.getCourseContents(courseId, { requireMatchingCourseView: true });
+          md += `# ${mdLabel(c.title)} (ID: ${c.id})\n\n`;
+          md += `Portal Link: [${mdLabel(c.title)}](${c.url})\n\n`;
 
+          let failed = false;
           try {
-            const assigns = await client.getAssignments(courseId);
+            const assigns = await client.getAssignments(courseId, {
+              strict: true, alignListingColumns: true, requireRecognizedEmpty: true,
+              onIncomplete: () => { failed = true; },
+            });
             if (assigns && assigns.length > 0) {
               md += `## Assignments & Deadlines (${assigns.length})\n\n`;
               md += `| ID | Assignment | Due Date | Status | Grade | Link |\n`;
               md += `|---|---|---|---|---|---|\n`;
               for (const a of assigns) {
                 const link = a.link ? `[View Assignment](${a.link})` : 'N/A';
-                md += `| ${a.id} | ${(a.name || 'Untitled').replace(/\|/g, '-')} | ${a.duedate || 'No due date'} | ${a.submissionStatus || 'Pending'} | ${a.grade || 'No grade'} | ${link} |\n`;
+                md += `| ${a.id} | ${mdCell(a.name || 'Untitled')} | ${mdCell(a.duedate || 'No due date')} | ${mdCell(a.submissionStatus || 'Pending')} | ${mdCell(a.grade || 'No grade')} | ${link} |\n`;
               }
               md += '\n';
             }
           } catch {
-            // continue if assignments unavailable
+            failed = true;
           }
+          if (failed) md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
 
           for (const s of c.sections) {
-            md += `## Section ${s.number}: ${s.name}${s.hidden ? ' *(Hidden)*' : ''}\n\n`;
-            if (s.summary) md += `> ${s.summary}\n\n`;
+            md += `## Section ${s.number}: ${mdLabel(s.name)}${s.hidden ? ' *(Hidden)*' : ''}\n\n`;
+            if (s.summary) md += `> ${mdSummary(s.summary)}\n\n`;
             if (s.activities.length === 0) {
               md += `*(No activities)*\n\n`;
             }
@@ -1846,38 +1933,83 @@ async function main() {
               const check = a.completed ? 'x' : ' ';
               const type = a.fileType ? `${a.type.toUpperCase()}:${a.fileType.toUpperCase()}` : a.type.toUpperCase();
               const link = a.link ? `([Link](${a.link}))` : '';
-              md += `- [${check}] **[${type}]** ${a.name} ${link}\n`;
-              if (a.description) md += `  - *Note:* ${a.description}\n`;
-              if (a.availability) md += `  - *Restriction:* ${a.availability}\n`;
+              md += `- [${check}] **[${mdLabel(type)}]** ${mdLabel(a.name)} ${link}\n`;
+              if (a.description) md += `  - *Note:* ${mdLabel(a.description)}\n`;
+              if (a.availability) md += `  - *Restriction:* ${mdLabel(a.availability)}\n`;
             }
             md += '\n';
           }
         } else {
-          const courses = await client.getCourses({ all });
-          md += `# Enrolled Courses Catalog (${courses.length} courses)\n\n`;
+          let courses = [];
+          let failed = false;
+          try {
+            const catalog = await client.getCourses({
+              all, strict: true, requireVerifiedCatalog: true,
+              onIncomplete: () => { failed = true; },
+            });
+            const seenCourseIds = new Set();
+            courses = catalog.filter(course => {
+              const value = course?.id;
+              const id = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+              if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)) || seenCourseIds.has(id)) {
+                failed = true;
+                return false;
+              }
+              seenCourseIds.add(id);
+              return true;
+            });
+            md += failed
+              ? `# Enrolled Courses Catalog (${courses.length} verified)\n\n`
+              : `# Enrolled Courses Catalog (${courses.length} courses)\n\n`;
+          } catch {
+            failed = true;
+            md += "# Enrolled Courses Catalog (course list unavailable)\n\n";
+          }
 
           try {
-            const assigns = await client.getAssignments();
-            if (assigns && assigns.length > 0) {
-              md += `## Upcoming Deadlines & Action Items (${assigns.length})\n\n`;
+            const assigns = [];
+            const ambiguousModules = new Set();
+            for (const course of courses) {
+              try {
+                const rows = await client.getAssignments(course.id, {
+                  strict: true, alignListingColumns: true, requireRecognizedEmpty: true,
+                  onIncomplete: () => { failed = true; },
+                  onAmbiguousAssignment: id => { ambiguousModules.add(id); },
+                });
+                assigns.push(...rows.map(row => ({ ...row, coursename: course.fullname })));
+              } catch {
+                failed = true;
+              }
+            }
+            const seenModules = new Set();
+            const duplicateModules = new Set(ambiguousModules);
+            for (const row of assigns) {
+              if (seenModules.has(row.id)) duplicateModules.add(row.id);
+              else seenModules.add(row.id);
+            }
+            if (duplicateModules.size) failed = true;
+            const verified = assigns.filter(row => !duplicateModules.has(row.id));
+            if (failed) md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
+            if (verified.length > 0) {
+              md += `## Upcoming Deadlines & Action Items (${verified.length})\n\n`;
               md += `| Course | Assignment | Due Date | Status | Grade | Link |\n`;
               md += `|---|---|---|---|---|---|\n`;
-              for (const a of assigns) {
+              for (const a of verified) {
                 const cName = a.coursename || (a.courseid ? `Course ${a.courseid}` : 'General');
                 const link = a.link ? `[View Assignment](${a.link})` : 'N/A';
-                md += `| ${cName.replace(/\|/g, '-')} | ${(a.name || 'Untitled').replace(/\|/g, '-')} | ${a.duedate || 'No due date'} | ${a.submissionStatus || 'Pending'} | ${a.grade || 'No grade'} | ${link} |\n`;
+                md += `| ${mdCell(cName)} | ${mdCell(a.name || 'Untitled')} | ${mdCell(a.duedate || 'No due date')} | ${mdCell(a.submissionStatus || 'Pending')} | ${mdCell(a.grade || 'No grade')} | ${link} |\n`;
               }
               md += '\n';
             }
           } catch {
-            // continue if assignments unavailable
+            md += "> Some assignment deadlines could not be loaded. This list may be incomplete.\n\n";
           }
 
           for (const c of courses) {
             const prog = c.hasprogress && c.progress !== null ? ` — Progress: ${Math.round(c.progress)}%` : '';
-            md += `### [${c.fullname}](${c.viewurl})${prog}\n`;
+            md += `### [${mdLabel(c.fullname)}](${c.viewurl})${prog}\n`;
             md += `- **ID:** ${c.id}\n`;
-            if (c.shortname) md += `- **Code:** ${c.shortname}\n`;
+            if (c.shortname) md += `- **Code:** ${mdLabel(c.shortname)}\n`;
             if (c.hidden) md += `- **Status:** Hidden from view\n`;
             md += '\n';
           }
@@ -2237,9 +2369,6 @@ ${progArgsXml}
           console.log(`Downloaded:    ${result.downloadCount} new, ${result.skippedCount} existing`);
           if (result.errors.length > 0) {
             console.log(`Failed items:  ${result.errors.length}`);
-            for (const err of result.errors) {
-              console.log(`  - ${err.url}: ${err.error}`);
-            }
           }
           const images = (result.images ?? []).filter((img) => !img.error);
           if (images.length > 0) {
