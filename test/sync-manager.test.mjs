@@ -419,7 +419,7 @@ test('SyncManager autoDownloadNewMaterials collects from unhidden and updated it
   assert.match(downloadedUrls[1].targetPath, /2_Topic 2[\/\\]Unhide1\.pdf/);
 });
 
-test('autoDownloadNewMaterials preserves a typed partial folder result', async () => {
+test('autoDownloadNewMaterials keeps collision details private in sync JSON and preserves partial counts', async () => {
   const sm = new SyncManager();
   const failed = { id: 7, courseId: 45, type: 'folder', name: 'Reports', courseName: 'Sample', link: 'https://example.invalid/folder' };
   const okay = { ...failed, id: 8, type: 'resource', name: 'Other.pdf', link: 'https://example.invalid/other' };
@@ -428,7 +428,7 @@ test('autoDownloadNewMaterials preserves a typed partial folder result', async (
     downloadResource: async (url, dest) => {
       calls++;
       if (url === failed.link) {
-        throw Object.assign(new Error('Synthetic partial folder error'), {
+        throw Object.assign(new Error('Two folder files save as "private-synthetic-report.pdf".'), {
           code: 'FOLDER_OUTPUT_NAME_COLLISION', committedFileCount: 2,
         });
       }
@@ -441,8 +441,10 @@ test('autoDownloadNewMaterials preserves a typed partial folder result', async (
   }, os.tmpdir());
   assert.equal(calls, 2);
   assert.equal(summary.downloaded, 1, 'a partial folder is not counted as completed');
-  assert.deepEqual(summary.files.find(item => item.moduleId === 7), {
-    module: 'Reports', course: 'Sample', error: 'Synthetic partial folder error',
+  const json = JSON.stringify(summary);
+  assert.doesNotMatch(json, /private-synthetic-report/);
+  assert.deepEqual(JSON.parse(json).files.find(item => item.moduleId === 7), {
+    module: 'Reports', course: 'Sample', error: 'Two folder files share an output name. Save the conflicting files under different names.',
     errorCode: 'FOLDER_OUTPUT_NAME_COLLISION', courseId: 45, moduleId: 7, committedFileCount: 2,
   });
   assert.deepEqual(await sm.autoDownloadNewMaterials(client, { hasChanges: false }, os.tmpdir()), {

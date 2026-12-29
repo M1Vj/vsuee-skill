@@ -107,6 +107,8 @@ test('keeps a duplicate output failure terminal if a later file also fails', asy
   await assert.rejects(() => client.downloadModule('7', dir), err => {
     assert.equal(err.code, 'FOLDER_OUTPUT_NAME_COLLISION');
     assert.equal(err.committedFileCount, 1);
+    assert.doesNotMatch(err.message, /Report\.pdf/i);
+    assert.equal(Object.hasOwn(err, 'outputName'), false);
     assert.match(err.cause?.message ?? '', /503/);
     return true;
   });
