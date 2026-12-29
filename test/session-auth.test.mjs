@@ -14,6 +14,7 @@ import {
   encryptCredential,
   decryptCredential,
 } from '../lib/moodle-client.mjs';
+import { assertSubmissionReport } from './submission-report-fixture.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -854,6 +855,85 @@ test('CLI credentials set and session save-credentials support flags and positio
   assert.match(badCreds.stderr, /Usage: vsuee credentials/);
 });
 
+test('grades CLI discloses unverified grade rows in text and machine-readable output', async t => {
+  const home = createTestDirectory(t);
+  const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+  const clientMod = new URL('../lib/moodle-client.mjs', import.meta.url);
+  const warning = 'No recognizable grade rows were returned. The gradebook may be unavailable or its layout may have changed; try again or check Moodle directly.';
+  function runGrades(args, html) {
+    const script = [
+      "import assert from 'node:assert/strict';",
+      "import net from 'node:net';",
+      "let requests=0, gradeCalls=0; const deny=()=>{requests++;throw Error('Unexpected grade fixture network');};",
+      "net.Socket.prototype.connect=deny;globalThis.fetch=deny;",
+      "const {MoodleClient}=await import("+JSON.stringify(clientMod.href)+");",
+      "MoodleClient.prototype.init=async()=>{};",
+      "MoodleClient.prototype.ensureAuthenticated=async()=>{};",
+      "MoodleClient.prototype.checkStatus=async()=>({authenticated:true,user:{id:1,fullname:'Fictional grade fixture'}});",
+      "MoodleClient.prototype.fetchWithAuth=async url=>{gradeCalls++;assert.match(url,/\\/grade\\/report\\/(overview|user)\\/index\\.php/);return {ok:true,status:200,text:async()=>"+JSON.stringify(html)+"};};",
+      "process.on('beforeExit',()=>{assert.equal(requests,0);assert.equal(gradeCalls,1);});",
+      "process.argv="+JSON.stringify([process.execPath,fileURLToPath(cli),...args])+"; await import("+JSON.stringify(cli.href)+");",
+    ].join('\n');
+    const env={HOME:home,USERPROFILE:home,VSUEE_SKIP_LIVE:'1'};
+    for(const key of ['PATH','Path','SystemRoot','ComSpec','TEMP','TMP','TMPDIR'])if(process.env[key]!==undefined)env[key]=process.env[key];
+    const result=spawnSync(process.execPath,['--input-type=module','--eval',script],{env,encoding:'utf8',timeout:10000});
+    assert.ifError(result.error);assert.equal(result.signal,null);assert.equal(result.status,0,result.stderr);
+    assert.doesNotMatch(result.stderr,/Unexpected grade fixture network|AssertionError/);
+    return result.stdout;
+  }
+  const unavailable='<h1>Grade report temporarily unavailable</h1>';
+  for(const args of [['grades'],['grades','--course','8121']]) {
+    const text=runGrades(args,unavailable);assert.ok(text.includes(warning));
+    const obj=JSON.parse(runGrades([...args,'--json'],unavailable));
+    assert.equal(obj.coverage,'unverified');assert.equal(obj.warning,warning);assert.deepEqual(obj.table,[]);
+    assert.equal(obj.courseId,args.length===1?null:'8121');
+    const url=new URL(obj.url);
+    assert.equal(url.pathname,args.length===1?'/grade/report/overview/index.php':'/grade/report/user/index.php');
+    assert.equal(url.searchParams.get('id'),args.length===1?null:'8121');
+  }
+  const headerOnly='<table><tr><th>Course</th><th>Grade</th></tr><tr><td> </td><td> </td></tr></table>';
+  assert.ok(runGrades(['grades'],headerOnly).includes(warning));
+  const unverified=JSON.parse(runGrades(['grades','--json'],headerOnly));
+  assert.equal(unverified.coverage,'unverified');assert.equal(unverified.warning,warning);
+  assert.deepEqual(unverified.table,[['Course','Grade']]);
+  const ordinary='<table><tr><th>Course</th><th>Grade</th></tr><tr><TH>Fictional assignment</TH><TD>Recorded</TD></tr></table>';
+  const ordinaryText=runGrades(['grades'],ordinary);
+  assert.match(ordinaryText,/Fictional assignment \| Recorded/);assert.ok(!ordinaryText.includes(warning));
+  const ok=JSON.parse(runGrades(['grades','--json'],ordinary));
+  assert.deepEqual(ok.table,[['Course','Grade'],['Fictional assignment','Recorded']]);
+  assert.equal(Object.hasOwn(ok,'coverage'),false);assert.equal(Object.hasOwn(ok,'warning'),false);
+  const entityBlank='<table><tr><th>Course</th><th>Grade</th></tr><tr><th scope="row">Fictional pending</th><td>&nbsp;</td></tr></table>';
+  assert.ok(runGrades(['grades'],entityBlank).includes(warning));
+  const noData=JSON.parse(runGrades(['grades','--json'],entityBlank));
+  assert.equal(noData.coverage,'unverified');assert.equal(noData.warning,warning);
+  assert.deepEqual(noData.table,[['Course','Grade'],['Fictional pending','&nbsp;']]);
+  for (const entity of ['&emsp;', '&#x2003;', '&nbsp', '&#160', '&#xA0']) {
+    const blank='<table><tr><th scope="row">Fictional pending</th><td>'+entity+'</td></tr></table>';
+    assert.ok(runGrades(['grades','--course','8121'],blank).includes(warning));
+    const report=JSON.parse(runGrades(['grades','--course','8121','--json'],blank));
+    assert.equal(report.coverage,'unverified');assert.equal(report.warning,warning);
+    assert.deepEqual(report.table,[['Fictional pending',entity]]);
+  }
+  const literal='<table><tr><th>Fictional literal</th><td>&amp;emsp;</td></tr></table>';
+  assert.ok(!runGrades(['grades'],literal).includes(warning));
+  const literalReport=JSON.parse(runGrades(['grades','--json'],literal));
+  assert.deepEqual(literalReport.table,[['Fictional literal','&amp;emsp;']]);
+  assert.equal(Object.hasOwn(literalReport,'coverage'),false);
+  for (const entity of ['&amp;nbsp', '&nbspish', '&#1600', '&emsp']) {
+    const meaningful='<table><tr><th scope="row">Fictional literal</th><td>'+entity+'</td></tr></table>';
+    assert.ok(!runGrades(['grades'],meaningful).includes(warning),entity);
+    const report=JSON.parse(runGrades(['grades','--json'],meaningful));
+    assert.deepEqual(report.table,[['Fictional literal',entity]],entity);
+    assert.equal(Object.hasOwn(report,'coverage'),false,entity);assert.equal(Object.hasOwn(report,'warning'),false,entity);
+  }
+  const zero='<table><tr><th>Course</th><th>Grade</th></tr><tr><TH scope="row">Fictional zero</TH><TD>0</TD></tr></table>';
+  const zeroText=runGrades(['grades'],zero);
+  assert.match(zeroText,/Fictional zero \| 0/);assert.ok(!zeroText.includes(warning));
+  const zeroData=JSON.parse(runGrades(['grades','--json'],zero));
+  assert.deepEqual(zeroData.table,[['Course','Grade'],['Fictional zero','0']]);
+  assert.equal(Object.hasOwn(zeroData,'coverage'),false);assert.equal(Object.hasOwn(zeroData,'warning'),false);
+});
+
 test('CLI --text, -t, -o are parsed as value flags and --json commands emit pure JSON on stdout', async (t) => {
   const home = createTestDirectory(t);
   const cli = new URL('../bin/vsuee.mjs', import.meta.url);
@@ -979,6 +1059,70 @@ test('calendar and screenshot CLI commands honor -o shorthand flag', async (t) =
   assert.equal(shotRes.status, 0, shotRes.stderr);
   assert.equal(JSON.parse(shotRes.stdout).path, shotOut);
 });
+
+function runSubmissionReportCli(mode, json, t, quiet = true) {
+  const home = createTestDirectory(t);
+  const cli = new URL('../bin/vsuee.mjs', import.meta.url);
+  const clientUrl = new URL('../lib/moodle-client.mjs', import.meta.url).href;
+  const fixtureUrl = new URL('./submission-report-fixture.mjs', import.meta.url).href;
+  const argv = [process.execPath, fileURLToPath(cli), 'submissions', '--course', '42', ...(quiet ? ['--quiet'] : []), ...(json ? ['--json'] : [])];
+  const code = [
+    "import { writeSync } from 'node:fs';",
+    "import net from 'node:net';",
+    "let external = 0; const deny = () => { external++; throw Error('Unexpected external call'); };",
+    'globalThis.fetch = deny; net.Socket.prototype.connect = deny;',
+    'const { MoodleClient } = await import(' + JSON.stringify(clientUrl) + ');',
+    'const { installSubmissionFixture } = await import(' + JSON.stringify(fixtureUrl) + ');',
+    'const { ids, inspected, forbidden } = installSubmissionFixture(MoodleClient.prototype, ' + JSON.stringify(mode) + ');',
+    'MoodleClient.prototype.init = async () => {};',
+    'MoodleClient.prototype.ensureAuthenticated = async () => {};',
+    "MoodleClient.prototype.checkStatus = async () => ({ authenticated: true, user: { id: 1, fullname: 'Fictional' } });",
+    "process.once('exit', (code) => { const ok = code === 0 && external === 0 && forbidden.length === 0 && JSON.stringify(inspected.sort((a,b)=>a-b)) === JSON.stringify(ids); writeSync(2, ok ? 'SUBMISSION_FIXTURE_WITNESS_OK\\n' : 'SUBMISSION_FIXTURE_WITNESS_FAILED\\n'); });",
+    'process.argv = ' + JSON.stringify(argv) + '; await import(' + JSON.stringify(cli.href) + ');',
+  ].join('\n');
+  const env = { HOME: home, USERPROFILE: home, VSUEE_SKIP_LIVE: '1' };
+  for (const key of ['PATH', 'Path', 'SystemRoot', 'ComSpec', 'TEMP', 'TMP', 'TMPDIR']) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', code], { env, encoding: 'utf8', timeout: 10_000 });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null, result.stderr);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal((result.stderr.match(/SUBMISSION_FIXTURE_WITNESS_OK/g) || []).length, 1, result.stderr);
+  assert.doesNotMatch(result.stderr, /SUBMISSION_FIXTURE_WITNESS_FAILED|Unexpected external call|Unexpected submission or download|AssertionError|fictional-private/);
+  return result.stdout.replace(/\r\n/g, '\n');
+}
+
+for (const mode of ['mixed', 'failed', 'healthy']) {
+  test('submission CLI separates unavailable from pending (' + mode + ')', (t) => {
+    assertSubmissionReport(JSON.parse(runSubmissionReportCli(mode, true, t)), mode);
+    const text = runSubmissionReportCli(mode, false, t);
+    if (mode === 'mixed') {
+      const progressText = runSubmissionReportCli(mode, false, t, false);
+      assert.match(progressText, /\[Submissions\] Progress: 7\/7 \(100%\)/);
+      assert.match(progressText, /Unavailable:\s+4/);
+      assert.doesNotMatch(progressText, /fictional-private|undefined/);
+      assertSubmissionReport(JSON.parse(runSubmissionReportCli(mode, true, t, false)), mode);
+    }
+    assert.doesNotMatch(text, /undefined|fictional-private/);
+    if (mode !== 'healthy') {
+      assert.match(text, /Unavailable:\s+4/);
+      for (const id of [4, 5, 6, 7]) {
+        assert.ok(text.includes('[UNAVAILABLE] Fixture ' + id + ' (ID: ' + id + ')\n  Status could not be inspected.\n  Inspect:   vsuee submission ' + id), text);
+      }
+      assert.equal((text.match(/\[UNAVAILABLE\]/g) || []).length, 4);
+      assert.doesNotMatch(text, /\[(?:PENDING|OVERDUE|SUBMITTED)\].*Fixture [4-7]/);
+      if (mode === 'failed') assert.doesNotMatch(text, /Due Date:|\[(?:PENDING|OVERDUE|SUBMITTED)\]/);
+    } else {
+      assert.doesNotMatch(text, /Unavailable:|\[UNAVAILABLE\]/);
+    }
+    if (mode !== 'failed') {
+      assert.match(text, /\[SUBMITTED\] \[GRADE: 1\/1\] Fixture 1/);
+      assert.match(text, /\[PENDING\] \[Not graded\] Fixture 2/);
+      assert.match(text, /\[OVERDUE\] \[Not graded\] Fixture 3/);
+    }
+  });
+}
 
 test('CLI unknown commands preserve the selected error format', (t) => {
   const home = createTestDirectory(t);
