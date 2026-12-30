@@ -18,6 +18,7 @@ import {
   sanitizePathSegment,
   resolveContainedPath,
   parseContentDispositionFilename,
+  parseCalendarAssignmentDate,
 } from '../lib/moodle-client.mjs';
 
 const folderNamesBase = 'https://example.invalid';
@@ -2223,6 +2224,11 @@ test('sanitizePathSegment and resolveContainedPath neutralize traversal and unsa
   assert.equal(sanitizePathSegment('../../etc/passwd'), '.._.._etc_passwd');
   assert.equal(sanitizePathSegment('a/b\\c:d*e?f"g<h>i|j'), 'a_b_c_d_e_f_g_h_i_j');
   assert.equal(sanitizePathSegment('..', '..'), 'item');
+  assert.equal(sanitizePathSegment('CON.txt'), '_CON.txt');
+  assert.equal(sanitizePathSegment('lpt9'), '_lpt9');
+  assert.equal(sanitizePathSegment('CON.archive.tar.gz'), '_CON.archive.tar.gz');
+  assert.equal(sanitizePathSegment('ＮＵＬ'), '_NUL');
+  assert.equal(sanitizePathSegment('COM¹.log'), '_COM1.log');
 
   const base = path.join(os.tmpdir(), 'vsuee-containment-base');
   assert.equal(resolveContainedPath(base, 'sub', 'file.pdf'), path.resolve(base, 'sub', 'file.pdf'));
@@ -2230,6 +2236,88 @@ test('sanitizePathSegment and resolveContainedPath neutralize traversal and unsa
   assert.throws(() => resolveContainedPath(base, '../outside.txt'), /Refusing path outside target directory/);
   assert.throws(() => resolveContainedPath(base, '../vsuee-containment-base-sibling/file.txt'), /Refusing path outside target directory/);
   assert.throws(() => resolveContainedPath(base, path.resolve(os.tmpdir(), 'escape.txt')), /Refusing path outside target directory/);
+});
+
+test('assignment date parser validates offset boundaries without DST rollover', () => {
+  assert.equal(parseCalendarAssignmentDate('2026-03-08T01:59:59-05:00')?.toISOString(), '2026-03-08T06:59:59.000Z');
+  assert.equal(parseCalendarAssignmentDate('2026-03-08T03:00:00-04:00')?.toISOString(), '2026-03-08T07:00:00.000Z');
+  assert.equal(parseCalendarAssignmentDate('2026-03-08T02:61:00-05:00'), null);
+  assert.equal(parseCalendarAssignmentDate('2026-03-08T02:00:00+24:00'), null);
+});
+
+test('unique download names avoid case-insensitive collisions deterministically', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-portable-name-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(dir, 'Report.pdf'), 'existing');
+  const client = new MoodleClient();
+  const uri = 'data:application/pdf;base64,' + Buffer.from('new payload').toString('base64');
+  const first = await client.downloadResource(uri, dir, {
+    isDir: true,
+    uniqueNames: true,
+    defaultName: 'report.pdf',
+  });
+  assert.equal(path.basename(first.savedPath), 'report (1).pdf');
+  const second = await client.downloadResource(uri, dir, {
+    isDir: true,
+    uniqueNames: true,
+    defaultName: 'REPORT.pdf',
+  });
+  assert.equal(path.basename(second.savedPath), 'REPORT (2).pdf');
+});
+
+test('concurrent case and Unicode-equivalent names reserve distinct outputs', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-concurrent-portable-name-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const client = new MoodleClient();
+  const uri = 'data:application/pdf;base64,' + Buffer.from('concurrent payload').toString('base64');
+  const results = await Promise.all([
+    client.downloadResource(uri, dir, { isDir: true, uniqueNames: true, skipExisting: false, defaultName: 'Résumé.pdf' }),
+    client.downloadResource(uri, dir, { isDir: true, uniqueNames: true, skipExisting: false, defaultName: 'Re\u0301sume\u0301.pdf' }),
+    client.downloadResource(uri, dir, { isDir: true, uniqueNames: true, skipExisting: false, defaultName: 'RÉSUMÉ.pdf' }),
+  ]);
+  assert.equal(new Set(results.map(result => path.basename(result.savedPath))).size, 3);
+  const canonicalName = name => name.normalize('NFKC').toLowerCase();
+  assert.deepEqual(
+    (await fs.readdir(dir)).map(canonicalName).sort(),
+    ['résumé (1).pdf', 'résumé (2).pdf', 'résumé.pdf'],
+  );
+  for (const result of results) {
+    assert.deepEqual(await fs.readFile(result.savedPath), Buffer.from('concurrent payload'));
+  }
+});
+
+test('concurrent overlapping generated names preserve distinct payloads without collisions', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-concurrent-generated-name-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(dir, 'report.pdf'), 'existing payload');
+  const client = new MoodleClient();
+  const payloads = [Buffer.from('report payload'), Buffer.from('generated payload')];
+  const uris = payloads.map(payload => 'data:application/pdf;base64,' + payload.toString('base64'));
+  const results = await Promise.all([
+    client.downloadResource(uris[0], dir, {
+      isDir: true,
+      uniqueNames: true,
+      skipExisting: false,
+      defaultName: 'report.pdf',
+    }),
+    client.downloadResource(uris[1], dir, {
+      isDir: true,
+      uniqueNames: true,
+      skipExisting: false,
+      defaultName: 'REPORT (1).pdf',
+    }),
+  ]);
+  const canonicalName = name => name.normalize('NFKC').toLowerCase();
+  const names = await fs.readdir(dir);
+  const canonicalNames = names.map(canonicalName);
+  assert.equal(new Set(canonicalNames).size, names.length);
+  assert.equal(names.length, 3);
+  const savedPayloads = await Promise.all(names.map(name => fs.readFile(path.join(dir, name))));
+  assert.deepEqual(savedPayloads.map(payload => payload.toString()).sort(), [
+    'existing payload',
+    'generated payload',
+    'report payload',
+  ]);
 });
 
 test('parseContentDispositionFilename decodes RFC 5987 and survives literal percent signs without URIError', () => {
