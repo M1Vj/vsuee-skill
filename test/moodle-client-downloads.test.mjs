@@ -2276,7 +2276,48 @@ test('concurrent case and Unicode-equivalent names reserve distinct outputs', as
     client.downloadResource(uri, dir, { isDir: true, uniqueNames: true, skipExisting: false, defaultName: 'RÉSUMÉ.pdf' }),
   ]);
   assert.equal(new Set(results.map(result => path.basename(result.savedPath))).size, 3);
-  assert.deepEqual((await fs.readdir(dir)).sort(), ['RÉSUMÉ (2).pdf', 'Résumé (1).pdf', 'Résumé.pdf']);
+  const canonicalName = name => name.normalize('NFKC').toLowerCase();
+  assert.deepEqual(
+    (await fs.readdir(dir)).map(canonicalName).sort(),
+    ['résumé (1).pdf', 'résumé (2).pdf', 'résumé.pdf'],
+  );
+  for (const result of results) {
+    assert.deepEqual(await fs.readFile(result.savedPath), Buffer.from('concurrent payload'));
+  }
+});
+
+test('concurrent overlapping generated names preserve distinct payloads without collisions', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-concurrent-generated-name-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(dir, 'report.pdf'), 'existing payload');
+  const client = new MoodleClient();
+  const payloads = [Buffer.from('report payload'), Buffer.from('generated payload')];
+  const uris = payloads.map(payload => 'data:application/pdf;base64,' + payload.toString('base64'));
+  const results = await Promise.all([
+    client.downloadResource(uris[0], dir, {
+      isDir: true,
+      uniqueNames: true,
+      skipExisting: false,
+      defaultName: 'report.pdf',
+    }),
+    client.downloadResource(uris[1], dir, {
+      isDir: true,
+      uniqueNames: true,
+      skipExisting: false,
+      defaultName: 'REPORT (1).pdf',
+    }),
+  ]);
+  const canonicalName = name => name.normalize('NFKC').toLowerCase();
+  const names = await fs.readdir(dir);
+  const canonicalNames = names.map(canonicalName);
+  assert.equal(new Set(canonicalNames).size, names.length);
+  assert.equal(names.length, 3);
+  const savedPayloads = await Promise.all(names.map(name => fs.readFile(path.join(dir, name))));
+  assert.deepEqual(savedPayloads.map(payload => payload.toString()).sort(), [
+    'existing payload',
+    'generated payload',
+    'report payload',
+  ]);
 });
 
 test('parseContentDispositionFilename decodes RFC 5987 and survives literal percent signs without URIError', () => {
