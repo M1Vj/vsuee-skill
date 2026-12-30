@@ -725,8 +725,9 @@ test('SyncManager diff: detects coursesUnhidden and coursesHidden transitions', 
   assert.equal(diff.changes.coursesHidden[0].id, 200);
 
   const report = sm.formatDiffReport(diff);
-  assert.match(report, /COURSES ACTIVATED \/ UNHIDDEN/);
-  assert.match(report, /COURSES CONCEALED \/ ARCHIVED/);
+  assert.match(report, /COURSE CARDS SHOWN IN MY COURSES/);
+  assert.match(report, /COURSE CARDS HIDDEN IN MY COURSES/);
+  assert.doesNotMatch(report, /ACTIVATED|INSTRUCTOR|ARCHIVED/);
 });
 
 test('SyncManager expandHome resolves tilde and preserves non-string and relative values', () => {
@@ -2591,5 +2592,169 @@ test('offline CLI course coverage limits its no-change claim to captured data', 
         await fs.rm(home, { recursive: true, force: true });
       }
     });
+  }
+});
+
+test('hidden course refresh: reports a visibility change only after a successful observation', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-130-visibility-'));
+  try {
+    const sm = new SyncManager({configDir: dir, snapshotsDir: path.join(dir, 'snapshots')});
+    const saved = {id: 42, fullname: 'Saved title', hidden: true, signature: 'saved-empty', progress: 42, sections: []};
+    const baseSnapshot = {user: {id: '7'}, courses: [saved], assignments: [], timeline: []};
+    let userId = '7';
+    let hidden = true;
+    let fail = true;
+    let attempts = 0;
+    const client = {
+      baseUrl: 'https://moodle.invalid',
+      checkStatus: async () => ({authenticated: true, user: {id: userId}}),
+      getCourses: async () => [{id: 42, fullname: 'Current title', hidden, progress: 1}],
+      getCourseContents: async () => {
+        attempts++;
+        if (fail) throw new Error('fictional timeout');
+        return {title: 'Current title', sections: []};
+      },
+      getAssignments: async () => [],
+      getTimeline: async () => [],
+    };
+    const options = {client, baseSnapshot, includeHidden: true};
+    const report = (previous, next) => sm.diffSnapshots(previous, next, {liveRefreshFailures: sm.getLiveRefreshFailures(next)});
+    for (const id of ['7', '8', null]) {
+      userId = id;
+      const next = await sm.buildSnapshot(options);
+      const change = report(baseSnapshot, next);
+      assert.deepEqual(change.changes.coursesUnhidden, []);
+      assert.equal(change.hasChanges, false);
+      assert.equal(change.unrefreshedCourseCount, 1);
+      assert.deepEqual(next.courses[0], {id: 42, fullname: 'Current title', hidden: true, fetchError: 'fictional timeout', sections: []});
+    }
+    assert.equal(attempts, 3);
+
+    await assert.rejects(sm.buildSnapshot({...options, requireCompleteCourses: true}), /Unable to fetch course contents/);
+    const skipped = await sm.buildSnapshot({...options, includeHidden: false});
+    assert.equal(skipped.courses[0].hidden, true);
+    assert.equal(report(baseSnapshot, skipped).unrefreshedCourseCount, undefined);
+
+    const withoutHistory = await sm.buildSnapshot({...options, baseSnapshot: null});
+    const repeated = await sm.buildSnapshot({...options, baseSnapshot: withoutHistory});
+    assert.deepEqual(repeated.courses[0], withoutHistory.courses[0]);
+    assert.equal(report(withoutHistory, repeated).hasChanges, false);
+
+    const nonempty = {...baseSnapshot, courses: [{...saved, sections: [{id: 1, activities: []}]}]};
+    const stale = await sm.buildSnapshot({...options, baseSnapshot: nonempty});
+    assert.equal(stale.courses[0].stale, true);
+    assert.deepEqual(stale.courses[0].sections, nonempty.courses[0].sections);
+    assert.equal(report(nonempty, stale).hasChanges, false);
+
+    fail = false;
+    userId = '7';
+    const unchanged = await sm.buildSnapshot(options);
+    assert.equal(report(baseSnapshot, unchanged).hasChanges, false);
+    hidden = false;
+    const unhidden = await sm.buildSnapshot(options);
+    const change = report(baseSnapshot, unhidden);
+    assert.deepEqual(change.changes.coursesUnhidden.map(course => course.id), [42]);
+    assert.equal(change.totalChangeCount, 1);
+    assert.equal(change.unrefreshedCourseCount, undefined);
+  } finally {
+    await fs.rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('hidden course refresh: preserves catalog visibility through a mixed save and message-less failure', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-130-serialized-'));
+  try {
+    const sm = new SyncManager({configDir: dir, snapshotsDir: path.join(dir, 'snapshots')});
+    const baseSnapshot = {courses: [{id: 42, fullname: 'Saved title', hidden: true, progress: 42, signature: 'saved-empty', sections: []}], assignments: [], timeline: []};
+    let fail = true;
+    let hidden = true;
+    const client = {
+      baseUrl: 'https://moodle.invalid',
+      checkStatus: async () => ({authenticated: true}),
+      getCourses: async () => [{id: 42, fullname: 'Catalog title', hidden}, {id: 55, fullname: 'Other course', hidden: false}],
+      getCourseContents: async id => {
+        if (id === 42 && fail) throw {};
+        return {title: id === 42 ? 'Catalog title' : 'Other course', sections: []};
+      },
+      getAssignments: async () => [],
+      getTimeline: async () => [],
+    };
+    const options = {client, baseSnapshot, includeHidden: true};
+    const first = await sm.buildSnapshot(options);
+    assert.equal(sm.diffSnapshots(baseSnapshot, first, {liveRefreshFailures: sm.getLiveRefreshFailures(first)}).unrefreshedCourseCount, 1);
+    const saved = JSON.parse(JSON.stringify(first));
+    const savedDiff = sm.diffSnapshots(baseSnapshot, saved);
+    assert.equal(savedDiff.totalChangeCount, 1);
+    assert.deepEqual(savedDiff.changes.coursesAdded.map(course => course.id), [55]);
+    assert.deepEqual(savedDiff.changes.coursesUnhidden, []);
+    assert.equal(saved.courses[0].hidden, true);
+    assert.equal(saved.courses[0].fetchError, 'Course refresh failed.');
+    assert.equal(saved.courses[0].progress, undefined);
+    assert.equal(saved.courses[0].signature, undefined);
+
+    fail = false;
+    const stillHidden = await sm.buildSnapshot({...options, baseSnapshot: saved});
+    assert.equal(sm.diffSnapshots(saved, stillHidden).hasChanges, false);
+
+    const scoped = await sm.buildSnapshot({...options, baseSnapshot: saved, courseId: 42});
+    assert.equal(scoped.courses[0].hidden, undefined);
+    assert.equal(scoped.courses[0].visibilityUnknown, true);
+    assert.deepEqual(sm.diffSnapshots(saved, scoped, {courseId: 42}).changes.coursesUnhidden, []);
+    const scopedReloaded = JSON.parse(JSON.stringify(scoped));
+    const verifiedAgain = await sm.buildSnapshot({...options, baseSnapshot: scopedReloaded});
+    assert.deepEqual(sm.diffSnapshots(scopedReloaded, verifiedAgain).changes.coursesHidden, []);
+
+    const catalogWithoutVisibility = {...client, getCourses: async () => [{id: 42, fullname: 'Catalog title'}, {id: 55, fullname: 'Other course', hidden: false}]};
+    const fallback = await sm.buildSnapshot({...options, client: catalogWithoutVisibility, baseSnapshot: saved});
+    assert.equal(fallback.courses[0].visibilityUnknown, true);
+    assert.deepEqual(sm.diffSnapshots(saved, fallback).changes.coursesUnhidden, []);
+    hidden = false;
+    const nowVisible = await sm.buildSnapshot({...options, baseSnapshot: saved});
+    assert.deepEqual(sm.diffSnapshots(saved, nowVisible).changes.coursesUnhidden.map(course => course.id), [42]);
+
+    fail = true;
+    const unknown = JSON.parse(JSON.stringify(await sm.buildSnapshot(options)));
+    assert.equal(unknown.courses[0].hidden, undefined);
+    assert.deepEqual(sm.diffSnapshots(baseSnapshot, unknown).changes.coursesUnhidden, []);
+    fail = false;
+    hidden = true;
+    const recoveredFromUnknown = await sm.buildSnapshot({...options, baseSnapshot: unknown});
+    assert.deepEqual(sm.diffSnapshots(unknown, recoveredFromUnknown).changes.coursesHidden, []);
+  } finally {
+    await fs.rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('hidden course refresh: affirmative catalog visibility supersedes a saved unknown marker', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-130-observed-'));
+  try {
+    const sm = new SyncManager({configDir: dir, snapshotsDir: path.join(dir, 'snapshots')});
+    let hidden = true;
+    const client = {
+      baseUrl: 'https://moodle.invalid',
+      checkStatus: async () => ({authenticated: true}),
+      getCourses: async () => [{id: 42, fullname: 'Catalog title', hidden}, {id: 66, fullname: 'New sibling', hidden: false}],
+      getCourseContents: async id => ({title: id === 42 ? 'Catalog title' : 'New sibling', sections: [{id: 1, name: 'Unit', activities: []}]}),
+      getAssignments: async () => [],
+      getTimeline: async () => [],
+    };
+    const baseSnapshot = {courses: [{id: 42, fullname: 'Catalog title', visibilityUnknown: true, sections: [{id: 1, activities: []}]}], assignments: [], timeline: []};
+    const skipped = await sm.buildSnapshot({client, baseSnapshot});
+    assert.deepEqual(sm.diffSnapshots(baseSnapshot, skipped).changes.coursesAdded.map(course => course.id), [66]);
+    assert.equal(skipped.courses[0].hidden, true);
+    assert.equal(skipped.courses[0].visibilityUnknown, undefined);
+    const saved = JSON.parse(JSON.stringify(skipped));
+    const scoped = await sm.buildSnapshot({client, baseSnapshot: saved, courseId: 42});
+    assert.equal(scoped.courses[0].visibilityUnknown, true);
+    assert.deepEqual(sm.diffSnapshots(saved, scoped, {courseId: 42}).changes.coursesUnhidden, []);
+    const fallbackCatalog = {...client, getCourses: async () => [{id: 42, fullname: 'Catalog title'}]};
+    const fallback = await sm.buildSnapshot({client: fallbackCatalog, baseSnapshot: saved});
+    assert.equal(fallback.courses[0].visibilityUnknown, true);
+    assert.deepEqual(sm.diffSnapshots(saved, fallback).changes.coursesUnhidden, []);
+    hidden = false;
+    const observed = await sm.buildSnapshot({client, baseSnapshot: saved});
+    assert.deepEqual(sm.diffSnapshots(saved, observed).changes.coursesUnhidden.map(course => course.id), [42]);
+  } finally {
+    await fs.rm(dir, {recursive: true, force: true});
   }
 });
