@@ -2265,6 +2265,20 @@ test('unique download names avoid case-insensitive collisions deterministically'
   assert.equal(path.basename(second.savedPath), 'REPORT (2).pdf');
 });
 
+test('concurrent case and Unicode-equivalent names reserve distinct outputs', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-concurrent-portable-name-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const client = new MoodleClient();
+  const uri = 'data:application/pdf;base64,' + Buffer.from('concurrent payload').toString('base64');
+  const results = await Promise.all([
+    client.downloadResource(uri, dir, { isDir: true, uniqueNames: true, skipExisting: false, defaultName: 'Résumé.pdf' }),
+    client.downloadResource(uri, dir, { isDir: true, uniqueNames: true, skipExisting: false, defaultName: 'Re\u0301sume\u0301.pdf' }),
+    client.downloadResource(uri, dir, { isDir: true, uniqueNames: true, skipExisting: false, defaultName: 'RÉSUMÉ.pdf' }),
+  ]);
+  assert.equal(new Set(results.map(result => path.basename(result.savedPath))).size, 3);
+  assert.deepEqual((await fs.readdir(dir)).sort(), ['RÉSUMÉ (2).pdf', 'Résumé (1).pdf', 'Résumé.pdf']);
+});
+
 test('parseContentDispositionFilename decodes RFC 5987 and survives literal percent signs without URIError', () => {
   assert.equal(
     parseContentDispositionFilename('attachment; filename="100%_Review.pdf"'),

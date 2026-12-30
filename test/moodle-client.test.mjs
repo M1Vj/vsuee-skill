@@ -615,6 +615,18 @@ test('getCourses discards malformed course cards and preserves safe fallback URL
   assert.equal(courses[1].viewurl, 'https://moodle.custom.edu/course/view.php?id=14');
 });
 
+test('ordinary AJAX course catalogs reject duplicate IDs and hide hidden entries', async () => {
+  const client = new MoodleClient({ baseUrl: 'https://moodle.custom.edu' });
+  client.callAjax = async () => ({ courses: [
+    { id: 12, fullname: 'Alpha' },
+    { id: '12', fullname: 'Conflicting label' },
+    { id: 13, fullname: 'Hidden', hidden: true },
+    { id: 14, fullname: 'Visible' },
+  ] });
+  assert.deepEqual((await client.getCourses()).map(course => course.id), [14]);
+  assert.deepEqual((await client.getCourses({ includeHidden: true })).map(course => course.id), [13, 14]);
+});
+
 test('getCourses HTML fallback filters malformed, hidden, and ambiguous cards', async () => {
   const client = new MoodleClient({ baseUrl: 'https://moodle.custom.edu' });
   client.callAjax = async () => { throw new Error('force fallback'); };
