@@ -2607,10 +2607,10 @@ for (const [label, fail, hidden, nonempty, includeHidden, strict, history, expec
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-130-fixture-'));
     try {
       const sm = new SyncManager({configDir: dir, snapshotsDir: path.join(dir, 'snapshots')});
-      const base = history ? {courses: [{id: 42, fullname: 'Fictional course', hidden: true, signature: 'saved-empty', sections: nonempty ? [{id: 1, activities: []}] : []}], assignments: [], timeline: []} : null;
+      const base = history ? {user: {id: 7}, courses: [{id: 42, fullname: 'Fictional course', hidden: true, signature: 'saved-empty', sections: nonempty ? [{id: 1, activities: []}] : []}], assignments: [], timeline: []} : null;
       const client = {
         baseUrl: 'https://moodle.invalid',
-        checkStatus: async () => ({authenticated: true}),
+        checkStatus: async () => ({authenticated: true, user: {id: '7'}}),
         getCourses: async () => [{id: 42, fullname: 'Fictional course', hidden}],
         getCourseContents: async () => {
           if (fail) throw new Error('fictional timeout');
@@ -2638,3 +2638,61 @@ for (const [label, fail, hidden, nonempty, includeHidden, strict, history, expec
     }
   });
 }
+
+test('hidden course refresh: failure placeholder does not become a saved capture', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-130-retry-'));
+  try {
+    const sm = new SyncManager({configDir: dir, snapshotsDir: path.join(dir, 'snapshots')});
+    let fullname = 'First catalog title';
+    const client = {
+      baseUrl: 'https://moodle.invalid',
+      checkStatus: async () => ({authenticated: true, user: {id: '7'}}),
+      getCourses: async () => [{id: 42, fullname, hidden: true}],
+      getCourseContents: async () => { throw new Error('fictional timeout'); },
+      getAssignments: async () => [],
+      getTimeline: async () => [],
+    };
+    const first = await sm.buildSnapshot({client, baseSnapshot: null, includeHidden: true});
+    assert.equal(first.courses[0].signature, undefined);
+    fullname = 'New catalog title';
+    const next = await sm.buildSnapshot({client, baseSnapshot: first, includeHidden: true});
+    assert.equal(next.courses[0].fullname, fullname);
+    assert.equal(next.courses[0].stale, undefined);
+    assert.deepEqual(sm.getLiveRefreshFailures(next), [42]);
+  } finally {
+    await fs.rm(dir, {recursive: true, force: true});
+  }
+});
+
+test('hidden course refresh: only a verified matching account can reuse private empty-course metadata', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-130-account-'));
+  try {
+    const sm = new SyncManager({configDir: dir, snapshotsDir: path.join(dir, 'snapshots')});
+    let userId = '7';
+    const client = {
+      baseUrl: 'https://moodle.invalid',
+      checkStatus: async () => ({authenticated: true, user: {id: userId}}),
+      getCourses: async () => [{id: 42, fullname: 'Current catalog', hidden: true, progress: 1}],
+      getCourseContents: async () => { throw new Error('fictional timeout'); },
+      getAssignments: async () => [],
+      getTimeline: async () => [],
+    };
+    const baseSnapshot = {user: {id: 7}, courses: [{id: 42, fullname: 'Saved catalog', hidden: true, progress: 42, signature: 'saved', sections: []}]};
+    const opts = {client, baseSnapshot, includeHidden: true};
+    const same = await sm.buildSnapshot(opts);
+    assert.equal(same.courses[0].progress, 42);
+    userId = '8';
+    await assert.rejects(sm.buildSnapshot(opts), /saved snapshot belongs to another account/);
+    userId = null;
+    const unknown = await sm.buildSnapshot(opts);
+    assert.equal(unknown.courses[0].progress, undefined);
+    assert.equal(unknown.courses[0].fullname, 'Current catalog');
+    assert.deepEqual(sm.getLiveRefreshFailures(unknown), [42]);
+    userId = '7';
+    const unknownPrior = await sm.buildSnapshot({...opts, baseSnapshot: {...baseSnapshot, user: null}});
+    assert.equal(unknownPrior.courses[0].progress, undefined);
+    assert.equal(unknownPrior.courses[0].fullname, 'Current catalog');
+  } finally {
+    await fs.rm(dir, {recursive: true, force: true});
+  }
+});
