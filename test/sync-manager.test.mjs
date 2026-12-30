@@ -2594,104 +2594,67 @@ test('offline CLI course coverage limits its no-change claim to captured data', 
   }
 });
 
-for (const [label, fail, hidden, nonempty, includeHidden, strict, history, expected] of [
-  ['failed hidden empty', true, true, false, true, false, true, [0, 1, true, true, true]],
-  ['healthy hidden empty', false, true, false, true, false, true, [0, 0, false, true, false]],
-  ['genuinely unhidden', false, false, false, true, false, true, [1, 0, false, false, false]],
-  ['failed hidden nonempty', true, true, true, true, false, true, [0, 1, true, true, true]],
-  ['hidden not requested', true, true, false, false, false, true, [0, 0, false, true, false]],
-  ['strict failed refresh', true, true, false, true, true, true, null],
-  ['no saved history', true, true, false, true, false, false, [0, 1, false, undefined, false]]
-]) {
-  test(`hidden course refresh: ${label}`, async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-130-fixture-'));
-    try {
-      const sm = new SyncManager({configDir: dir, snapshotsDir: path.join(dir, 'snapshots')});
-      const base = history ? {user: {id: 7}, courses: [{id: 42, fullname: 'Fictional course', hidden: true, signature: 'saved-empty', sections: nonempty ? [{id: 1, activities: []}] : []}], assignments: [], timeline: []} : null;
-      const client = {
-        baseUrl: 'https://moodle.invalid',
-        checkStatus: async () => ({authenticated: true, user: {id: '7'}}),
-        getCourses: async () => [{id: 42, fullname: 'Fictional course', hidden}],
-        getCourseContents: async () => {
-          if (fail) throw new Error('fictional timeout');
-          return {title: 'Fictional course', sections: []};
-        },
-        getAssignments: async () => [],
-        getTimeline: async () => [],
-      };
-      const options = {client, baseSnapshot: base, includeHidden, requireCompleteCourses: strict};
-      if (strict) {
-        await assert.rejects(sm.buildSnapshot(options), /Unable to fetch course contents/);
-        return;
-      }
-      const next = await sm.buildSnapshot(options);
-      const report = sm.diffSnapshots(base, next, {liveRefreshFailures: sm.getLiveRefreshFailures(next)});
-      const [course] = next.courses;
-      assert.deepEqual([report.changes.coursesUnhidden.length, report.unrefreshedCourseCount ?? 0, !!course.stale, course.hidden, course.signature === 'saved-empty'], expected);
-      if (fail && includeHidden && history) {
-        assert.equal(report.hasChanges, false);
-        assert.equal(course.fetchError, 'fictional timeout');
-        assert.deepEqual(course.sections, base.courses[0].sections);
-      }
-    } finally {
-      await fs.rm(dir, {recursive: true, force: true});
-    }
-  });
-}
-
-test('hidden course refresh: failure placeholder does not become a saved capture', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-130-retry-'));
+test('hidden course refresh: reports a visibility change only after a successful observation', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-130-visibility-'));
   try {
     const sm = new SyncManager({configDir: dir, snapshotsDir: path.join(dir, 'snapshots')});
-    let fullname = 'First catalog title';
-    const client = {
-      baseUrl: 'https://moodle.invalid',
-      checkStatus: async () => ({authenticated: true, user: {id: '7'}}),
-      getCourses: async () => [{id: 42, fullname, hidden: true}],
-      getCourseContents: async () => { throw new Error('fictional timeout'); },
-      getAssignments: async () => [],
-      getTimeline: async () => [],
-    };
-    const first = await sm.buildSnapshot({client, baseSnapshot: null, includeHidden: true});
-    assert.equal(first.courses[0].signature, undefined);
-    fullname = 'New catalog title';
-    const next = await sm.buildSnapshot({client, baseSnapshot: first, includeHidden: true});
-    assert.equal(next.courses[0].fullname, fullname);
-    assert.equal(next.courses[0].stale, undefined);
-    assert.deepEqual(sm.getLiveRefreshFailures(next), [42]);
-  } finally {
-    await fs.rm(dir, {recursive: true, force: true});
-  }
-});
-
-test('hidden course refresh: only a verified matching account can reuse private empty-course metadata', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-130-account-'));
-  try {
-    const sm = new SyncManager({configDir: dir, snapshotsDir: path.join(dir, 'snapshots')});
+    const saved = {id: 42, fullname: 'Saved title', hidden: true, signature: 'saved-empty', progress: 42, sections: []};
+    const baseSnapshot = {user: {id: '7'}, courses: [saved], assignments: [], timeline: []};
     let userId = '7';
+    let hidden = true;
+    let fail = true;
+    let attempts = 0;
     const client = {
       baseUrl: 'https://moodle.invalid',
       checkStatus: async () => ({authenticated: true, user: {id: userId}}),
-      getCourses: async () => [{id: 42, fullname: 'Current catalog', hidden: true, progress: 1}],
-      getCourseContents: async () => { throw new Error('fictional timeout'); },
+      getCourses: async () => [{id: 42, fullname: 'Current title', hidden, progress: 1}],
+      getCourseContents: async () => {
+        attempts++;
+        if (fail) throw new Error('fictional timeout');
+        return {title: 'Current title', sections: []};
+      },
       getAssignments: async () => [],
       getTimeline: async () => [],
     };
-    const baseSnapshot = {user: {id: 7}, courses: [{id: 42, fullname: 'Saved catalog', hidden: true, progress: 42, signature: 'saved', sections: []}]};
-    const opts = {client, baseSnapshot, includeHidden: true};
-    const same = await sm.buildSnapshot(opts);
-    assert.equal(same.courses[0].progress, 42);
-    userId = '8';
-    await assert.rejects(sm.buildSnapshot(opts), /saved snapshot belongs to another account/);
-    userId = null;
-    const unknown = await sm.buildSnapshot(opts);
-    assert.equal(unknown.courses[0].progress, undefined);
-    assert.equal(unknown.courses[0].fullname, 'Current catalog');
-    assert.deepEqual(sm.getLiveRefreshFailures(unknown), [42]);
+    const options = {client, baseSnapshot, includeHidden: true};
+    const report = (previous, next) => sm.diffSnapshots(previous, next, {liveRefreshFailures: sm.getLiveRefreshFailures(next)});
+    for (const id of ['7', '8', null]) {
+      userId = id;
+      const next = await sm.buildSnapshot(options);
+      const change = report(baseSnapshot, next);
+      assert.deepEqual(change.changes.coursesUnhidden, []);
+      assert.equal(change.hasChanges, false);
+      assert.equal(change.unrefreshedCourseCount, 1);
+      assert.deepEqual(next.courses[0], {id: 42, fullname: 'Current title', fetchError: 'fictional timeout', sections: []});
+    }
+    assert.equal(attempts, 3);
+
+    await assert.rejects(sm.buildSnapshot({...options, requireCompleteCourses: true}), /Unable to fetch course contents/);
+    const skipped = await sm.buildSnapshot({...options, includeHidden: false});
+    assert.equal(skipped.courses[0].hidden, true);
+    assert.equal(report(baseSnapshot, skipped).unrefreshedCourseCount, undefined);
+
+    const withoutHistory = await sm.buildSnapshot({...options, baseSnapshot: null});
+    const repeated = await sm.buildSnapshot({...options, baseSnapshot: withoutHistory});
+    assert.deepEqual(repeated.courses[0], withoutHistory.courses[0]);
+    assert.equal(report(withoutHistory, repeated).hasChanges, false);
+
+    const nonempty = {...baseSnapshot, courses: [{...saved, sections: [{id: 1, activities: []}]}]};
+    const stale = await sm.buildSnapshot({...options, baseSnapshot: nonempty});
+    assert.equal(stale.courses[0].stale, true);
+    assert.deepEqual(stale.courses[0].sections, nonempty.courses[0].sections);
+    assert.equal(report(nonempty, stale).hasChanges, false);
+
+    fail = false;
     userId = '7';
-    const unknownPrior = await sm.buildSnapshot({...opts, baseSnapshot: {...baseSnapshot, user: null}});
-    assert.equal(unknownPrior.courses[0].progress, undefined);
-    assert.equal(unknownPrior.courses[0].fullname, 'Current catalog');
+    const unchanged = await sm.buildSnapshot(options);
+    assert.equal(report(baseSnapshot, unchanged).hasChanges, false);
+    hidden = false;
+    const unhidden = await sm.buildSnapshot(options);
+    const change = report(baseSnapshot, unhidden);
+    assert.deepEqual(change.changes.coursesUnhidden.map(course => course.id), [42]);
+    assert.equal(change.totalChangeCount, 1);
+    assert.equal(change.unrefreshedCourseCount, undefined);
   } finally {
     await fs.rm(dir, {recursive: true, force: true});
   }
