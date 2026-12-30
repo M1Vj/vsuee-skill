@@ -1591,12 +1591,23 @@ async function main() {
         const concurrency = parseInt(getArg('--concurrency', '-c') || '4', 10);
         if (!isJson) console.log(`Fetching course materials for course ${courseId}${section ? ` (section: ${section})` : ''} [parallel streams: ${concurrency}]...`);
         let progress = null;
+        let fileCounts;
         const result = await client.downloadCourseMaterials(courseId, dest, {
           force,
           typeFilter: type,
           section,
           includeAssignments: includeAssign,
           concurrency,
+          ...(isJson ? {} : {
+            onCourseFileCounts(counts) {
+              if (Number.isSafeInteger(counts?.downloaded) && counts.downloaded >= 0 &&
+                  Number.isSafeInteger(counts?.skipped) && counts.skipped >= 0) {
+                fileCounts = { downloaded: counts.downloaded, skipped: counts.skipped };
+              } else {
+                fileCounts = undefined;
+              }
+            },
+          }),
           onStart: (ev) => {
             if (!progress && !isJson && !args.includes('--quiet') && !args.includes('-q')) {
               progress = new ProgressIndicator(ev.total, { label: 'Downloading', quiet: args.includes('--quiet') || args.includes('-q'), json: isJson });
@@ -1611,15 +1622,19 @@ async function main() {
         if (isJson) {
           console.log(JSON.stringify(result, null, 2));
         } else {
-          const available = result.downloadCount + result.skippedCount;
+          const downloaded = fileCounts?.downloaded ?? result.downloadCount;
+          const skipped = fileCounts?.skipped ?? result.skippedCount;
+          // A materialized empty directory is successful even when it contains no files.
+          const available = downloaded > 0 || skipped > 0 ||
+            result.downloadCount > 0 || result.skippedCount > 0;
           const status = result.errors.length
             ? (available ? 'Download incomplete' : 'Download failed')
             : available ? 'Download completed' : 'No matching course materials';
           console.log(`\n${status} for "${result.course}"`);
           if (available) console.log(`Saved to:     ${result.destination}`);
-          console.log(`Downloaded:   ${result.downloadCount} files`);
-          if (result.skippedCount > 0) {
-            console.log(`Skipped:      ${result.skippedCount} identical files (use --force to overwrite)`);
+          console.log(`Downloaded:   ${downloaded} files`);
+          if (skipped > 0) {
+            console.log(`Skipped:      ${skipped} identical files (use --force to overwrite)`);
           }
           if (result.errors.length > 0) {
             console.log(`Failed items: ${result.errors.length}`);
