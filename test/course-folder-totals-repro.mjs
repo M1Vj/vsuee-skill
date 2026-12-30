@@ -53,6 +53,7 @@ MoodleClient.prototype.fetchWithAuth = async url => {
       return reply;
     }
     if (mode === 'nested') return body(entry(nested, 'Nested') + entry(later, 'later.pdf'), 'text/html');
+    if (mode === 'nested-collision') return body(entry(nested, 'Nested') + entry(a, 'dup.pdf') + entry(b, 'dup.pdf'), 'text/html');
     if (mode === 'collision') return body(entry(a, 'a.pdf') + entry(b, 'a.pdf') + entry(later, 'later.pdf'), 'text/html');
     if (mode === 'zip') return body('<a href="' + zip + '">Archive</a>', 'text/html');
     return body(entry(a, 'a.pdf') + (mode === 'seed' || (headerless && mode !== 'late-mixed') ? '' : entry(b, 'b.pdf')), 'text/html');
@@ -257,31 +258,36 @@ for (const mode of ['empty', 'empty-mixed']) {
   });
 }
 
-test('collision keeps the first bytes, counts a later leaf and keeps legacy JSON', async t => {
-  const check = async (format) => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-course-collision-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true }));
-    const stdout = run(root, 'collision', format);
-    const course = path.join(root, 'Course');
-    const dir = path.join(course, '1_Week', 'Materials');
-    assert.deepEqual((await fs.readdir(dir)).sort(), ['a.pdf', 'later.pdf']);
-    assert.equal(await fs.readFile(path.join(dir, 'a.pdf'), 'utf8'), 'alpha');
-    assert.equal(await fs.readFile(path.join(dir, 'later.pdf'), 'utf8'), 'later');
-    return { stdout, course };
-  };
-  const { stdout } = await check('text');
-  assert.match(stdout, /^Download incomplete for "Course"$/m);
-  assert.match(stdout, /^Downloaded:\s+2 files$/m);
-  assert.match(stdout, /^Failed items:\s+1$/m);
-  assert.match(stdout, /Kept the first file; 2 new file\(s\) saved/);
-  const json = await check('json');
-  const result = JSON.parse(json.stdout);
-  const error = result.errors[0].error;
-  assert.match(error, /Kept the first file; 2 new file\(s\) saved/);
-  assert.doesNotMatch(error, /a\.pdf|later\.pdf/);
-  const item = { module: 'Materials', section: 'Week', error };
-  assert.deepEqual(result, {
-    course: 'Course', destination: json.course, downloadCount: 0, skippedCount: 0,
-    errors: [item], items: [item],
+for (const [mode, savedCount, names] of [
+  ['collision', 2, ['a.pdf', 'later.pdf']],
+  ['nested-collision', 3, ['a.pdf', 'b.pdf', 'dup.pdf']],
+]) {
+  test(mode + ' reports one accurate human tally and keeps legacy JSON', async t => {
+    const check = async format => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-course-collision-'));
+      t.after(() => fs.rm(root, { recursive: true, force: true }));
+      const stdout = run(root, mode, format);
+      const course = path.join(root, 'Course');
+      const dir = path.join(course, '1_Week', 'Materials');
+      assert.deepEqual(await namesUnder(dir), names);
+      const nested = mode === 'nested-collision';
+      assert.equal(await fs.readFile(path.join(dir, nested ? 'dup.pdf' : 'a.pdf'), 'utf8'), 'alpha');
+      assert.equal(await fs.readFile(path.join(dir, nested ? 'Nested/b.pdf' : 'later.pdf'), 'utf8'), nested ? 'beta' : 'later');
+      return { stdout, course };
+    };
+    const { stdout } = await check('text');
+    assert.match(stdout, /^Download incomplete for "Course"$/m);
+    assert.match(stdout, new RegExp('^Downloaded:\\s+' + savedCount + ' files$', 'm'));
+    assert.match(stdout, /^Failed items:\s+1$/m);
+    assert.match(stdout, /Two folder files share an output name\. Kept the first file\./);
+    assert.doesNotMatch(stdout, /new file\(s\) saved/);
+    const json = await check('json');
+    const result = JSON.parse(json.stdout);
+    const error = 'Two folder files share an output name. Kept the first file; 2 new file(s) saved. Open the folder in Moodle and save the conflicting files under different names.';
+    const item = { module: 'Materials', section: 'Week', error };
+    assert.deepEqual(result, {
+      course: 'Course', destination: json.course, downloadCount: 0, skippedCount: 0,
+      errors: [item], items: [item],
+    });
   });
-});
+}

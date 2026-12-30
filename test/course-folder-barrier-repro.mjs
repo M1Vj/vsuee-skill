@@ -11,8 +11,10 @@ function barrier() {
   return { open, ready };
 }
 
-for (const failSecond of [false, true]) {
-  test('course counts wait for the folder after a cached sibling ' + (failSecond ? '(partial)' : '(complete)'), async t => {
+for (const [failSecond, observerThrows, label] of [
+  [false, false, 'complete'], [true, false, 'partial'], [false, true, 'throwing observer'],
+]) {
+  test('course counts wait for the folder after a cached sibling (' + label + ')', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-course-barrier-'));
     t.after(() => fs.rm(root, { recursive: true, force: true }));
     const host = 'https://moodle.invalid';
@@ -62,6 +64,7 @@ for (const failSecond of [false, true]) {
       concurrency: 2,
       onCourseFileCounts(counts) {
         snapshots.push({ counts: { ...counts }, completed: events.map(event => event.name) });
+        if (observerThrows) throw new Error('synthetic summary observer failure');
       },
       onProgress(event) {
         events.push({ name: event.item.name, skipped: event.result?.[0]?.skipped });
