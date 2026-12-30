@@ -2694,6 +2694,19 @@ test('hidden course refresh: preserves catalog visibility through a mixed save a
     fail = false;
     const stillHidden = await sm.buildSnapshot({...options, baseSnapshot: saved});
     assert.equal(sm.diffSnapshots(saved, stillHidden).hasChanges, false);
+
+    const scoped = await sm.buildSnapshot({...options, baseSnapshot: saved, courseId: 42});
+    assert.equal(scoped.courses[0].hidden, undefined);
+    assert.equal(scoped.courses[0].visibilityUnknown, true);
+    assert.deepEqual(sm.diffSnapshots(saved, scoped, {courseId: 42}).changes.coursesUnhidden, []);
+    const scopedReloaded = JSON.parse(JSON.stringify(scoped));
+    const verifiedAgain = await sm.buildSnapshot({...options, baseSnapshot: scopedReloaded});
+    assert.deepEqual(sm.diffSnapshots(scopedReloaded, verifiedAgain).changes.coursesHidden, []);
+
+    const catalogWithoutVisibility = {...client, getCourses: async () => [{id: 42, fullname: 'Catalog title'}, {id: 55, fullname: 'Other course', hidden: false}]};
+    const fallback = await sm.buildSnapshot({...options, client: catalogWithoutVisibility, baseSnapshot: saved});
+    assert.equal(fallback.courses[0].visibilityUnknown, true);
+    assert.deepEqual(sm.diffSnapshots(saved, fallback).changes.coursesUnhidden, []);
     hidden = false;
     const nowVisible = await sm.buildSnapshot({...options, baseSnapshot: saved});
     assert.deepEqual(sm.diffSnapshots(saved, nowVisible).changes.coursesUnhidden.map(course => course.id), [42]);
