@@ -2723,3 +2723,30 @@ test('hidden course refresh: preserves catalog visibility through a mixed save a
     await fs.rm(dir, {recursive: true, force: true});
   }
 });
+
+test('hidden course refresh: affirmative catalog visibility supersedes a saved unknown marker', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-130-observed-'));
+  try {
+    const sm = new SyncManager({configDir: dir, snapshotsDir: path.join(dir, 'snapshots')});
+    let hidden = true;
+    const client = {
+      baseUrl: 'https://moodle.invalid',
+      checkStatus: async () => ({authenticated: true}),
+      getCourses: async () => [{id: 42, fullname: 'Catalog title', hidden}, {id: 66, fullname: 'New sibling', hidden: false}],
+      getCourseContents: async id => ({title: id === 42 ? 'Catalog title' : 'New sibling', sections: [{id: 1, name: 'Unit', activities: []}]}),
+      getAssignments: async () => [],
+      getTimeline: async () => [],
+    };
+    const baseSnapshot = {courses: [{id: 42, fullname: 'Catalog title', visibilityUnknown: true, sections: [{id: 1, activities: []}]}], assignments: [], timeline: []};
+    const skipped = await sm.buildSnapshot({client, baseSnapshot});
+    assert.deepEqual(sm.diffSnapshots(baseSnapshot, skipped).changes.coursesAdded.map(course => course.id), [66]);
+    assert.equal(skipped.courses[0].hidden, true);
+    assert.equal(skipped.courses[0].visibilityUnknown, undefined);
+    const saved = JSON.parse(JSON.stringify(skipped));
+    hidden = false;
+    const observed = await sm.buildSnapshot({client, baseSnapshot: saved});
+    assert.deepEqual(sm.diffSnapshots(saved, observed).changes.coursesUnhidden.map(course => course.id), [42]);
+  } finally {
+    await fs.rm(dir, {recursive: true, force: true});
+  }
+});
