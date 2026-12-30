@@ -14,6 +14,7 @@ import { MoodleClient } from './lib/moodle-client.mjs';
 const [mode, out, format] = process.argv.slice(1);
 const host = 'https://moodle.invalid';
 const folder = host + '/mod/folder/view.php?id=42';
+const assignment = host + '/mod/assign/view.php?id=43';
 const zip = host + '/mod/folder/download_folder.php?id=42';
 const a = host + '/pluginfile.php/1/mod_folder/content/0/a.pdf';
 const b = host + '/pluginfile.php/1/mod_folder/content/0/b.pdf';
@@ -34,7 +35,9 @@ MoodleClient.prototype.getCourseContents = async id => {
   return {
     title: 'Course',
     sections: [{ number: 1, name: 'Week', activities: [
-      mode === 'single'
+      mode === 'assignment-collision'
+        ? { type: 'assign', name: 'Task', id: '43' }
+        : mode === 'single'
         ? { type: 'resource', name: 'One', link: single }
         : { type: 'folder', name: 'Materials', link: folder },
       ...(mode === 'empty-mixed' ? [{ type: 'resource', name: 'One', link: single }] : []),
@@ -46,6 +49,7 @@ const body = (text, type, more = {}) => new Response(text, {
 });
 const entry = (url, label) => '<span class="fp-filename"><a href="' + url + '">' + label + '</a></span>';
 MoodleClient.prototype.fetchWithAuth = async url => {
+  if (url === assignment) return body('<h2>Task</h2><a href="' + folder + '">Handouts.pdf</a>', 'text/html');
   if (url === folder) {
     if (mode === 'empty' || mode === 'empty-mixed') {
       const reply = body('<div class="box generalbox pt-0 pb-3 foldertree"><div id="folder_tree0" class="filemanager"><ul><li><div class="fp-filename-icon"><span class="fp-icon"><img class="icon" src="/pix/f/folder.svg" alt=""></span><span class="fp-filename">.</span></div></li></ul></div></div>', 'text/html');
@@ -53,7 +57,7 @@ MoodleClient.prototype.fetchWithAuth = async url => {
       return reply;
     }
     if (mode === 'nested') return body(entry(nested, 'Nested') + entry(later, 'later.pdf'), 'text/html');
-    if (mode === 'nested-collision') return body(entry(nested, 'Nested') + entry(a, 'dup.pdf') + entry(b, 'dup.pdf'), 'text/html');
+    if (mode === 'nested-collision' || mode === 'assignment-collision') return body(entry(nested, 'Nested') + entry(a, 'dup.pdf') + entry(b, 'dup.pdf'), 'text/html');
     if (mode === 'collision') return body(entry(a, 'a.pdf') + entry(b, 'a.pdf') + entry(later, 'later.pdf'), 'text/html');
     if (mode === 'zip') return body('<a href="' + zip + '">Archive</a>', 'text/html');
     return body(entry(a, 'a.pdf') + (mode === 'seed' || (headerless && mode !== 'late-mixed') ? '' : entry(b, 'b.pdf')), 'text/html');
@@ -83,7 +87,7 @@ MoodleClient.prototype.fetchWithAuth = async url => {
   assert.fail('Unexpected fixture URL');
 };
 process.argv = [process.execPath, 'bin/vsuee.mjs', 'download', '71',
-  '--quiet', '--dest', out, ...(format === 'json' ? ['--json'] : [])];
+  '--quiet', '--dest', out, ...(mode === 'assignment-collision' ? ['--include-assign'] : []), ...(format === 'json' ? ['--json'] : [])];
 if (headerless) {
   // The CLI calls main() without awaiting it, so importing is not completion.
   process.once('beforeExit', () => {
@@ -261,6 +265,7 @@ for (const mode of ['empty', 'empty-mixed']) {
 for (const [mode, savedCount, names] of [
   ['collision', 2, ['a.pdf', 'later.pdf']],
   ['nested-collision', 3, ['a.pdf', 'b.pdf', 'dup.pdf']],
+  ['assignment-collision', 3, ['a.pdf', 'b.pdf', 'dup.pdf']],
 ]) {
   test(mode + ' reports one accurate human tally and keeps legacy JSON', async t => {
     const check = async format => {
@@ -268,23 +273,28 @@ for (const [mode, savedCount, names] of [
       t.after(() => fs.rm(root, { recursive: true, force: true }));
       const stdout = run(root, mode, format);
       const course = path.join(root, 'Course');
-      const dir = path.join(course, '1_Week', 'Materials');
+      const dir = mode === 'assignment-collision'
+        ? path.join(course, '1_Week', 'assignments', 'Task', 'Handouts.pdf')
+        : path.join(course, '1_Week', 'Materials');
       assert.deepEqual(await namesUnder(dir), names);
-      const nested = mode === 'nested-collision';
+      const nested = mode !== 'collision';
       assert.equal(await fs.readFile(path.join(dir, nested ? 'dup.pdf' : 'a.pdf'), 'utf8'), 'alpha');
       assert.equal(await fs.readFile(path.join(dir, nested ? 'Nested/b.pdf' : 'later.pdf'), 'utf8'), nested ? 'beta' : 'later');
       return { stdout, course };
     };
     const { stdout } = await check('text');
     assert.match(stdout, /^Download incomplete for "Course"$/m);
-    assert.match(stdout, new RegExp('^Downloaded:\\s+' + savedCount + ' files$', 'm'));
+    assert.deepEqual(stdout.split(/\r?\n/).filter(line => /^(Downloaded|Skipped):/.test(line)),
+      ['Downloaded:   ' + savedCount + ' files']);
     assert.match(stdout, /^Failed items:\s+1$/m);
     assert.match(stdout, /Two folder files share an output name\. Kept the first file\./);
     assert.doesNotMatch(stdout, /new file\(s\) saved/);
     const json = await check('json');
     const result = JSON.parse(json.stdout);
     const error = 'Two folder files share an output name. Kept the first file; 2 new file(s) saved. Open the folder in Moodle and save the conflicting files under different names.';
-    const item = { module: 'Materials', section: 'Week', error };
+    const item = mode === 'assignment-collision'
+      ? { module: 'Task (Attachment: Handouts.pdf)', section: 'Week', skipped: false, error }
+      : { module: 'Materials', section: 'Week', error };
     assert.deepEqual(result, {
       course: 'Course', destination: json.course, downloadCount: 0, skippedCount: 0,
       errors: [item], items: [item],

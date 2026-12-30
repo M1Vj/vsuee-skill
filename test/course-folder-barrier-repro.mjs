@@ -12,7 +12,8 @@ function barrier() {
 }
 
 for (const [failSecond, observerThrows, label] of [
-  [false, false, 'complete'], [true, false, 'partial'], [false, true, 'throwing observer'],
+  [false, false, 'complete'], [true, false, 'partial'], [false, 'sync', 'throwing observer'],
+  [false, 'async', 'rejecting observer'],
 ]) {
   test('course counts wait for the folder after a cached sibling (' + label + ')', async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vsuee-course-barrier-'));
@@ -64,7 +65,8 @@ for (const [failSecond, observerThrows, label] of [
       concurrency: 2,
       onCourseFileCounts(counts) {
         snapshots.push({ counts: { ...counts }, completed: events.map(event => event.name) });
-        if (observerThrows) throw new Error('synthetic summary observer failure');
+        if (observerThrows === 'sync') throw new Error('synthetic summary observer failure');
+        if (observerThrows === 'async') return Promise.reject(new Error('synthetic async observer failure'));
       },
       onProgress(event) {
         events.push({ name: event.item.name, skipped: event.result?.[0]?.skipped });
