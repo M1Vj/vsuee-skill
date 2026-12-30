@@ -595,6 +595,44 @@ test('strict AJAX reads retain nonempty course and timeline normalization', asyn
   assert.deepEqual(await client.getTimeline(30, { strict: true }), await client.getTimeline(30));
 });
 
+test('getCourses discards malformed course cards and preserves safe fallback URLs', async () => {
+  const client = new MoodleClient({ baseUrl: 'https://moodle.custom.edu' });
+  client.callAjax = async () => ({
+    courses: [
+      null,
+      { id: 0, fullname: 'Invalid ID' },
+      { id: '12abc', fullname: 'Invalid partial ID' },
+      { id: 12, fullname: '  CS &amp; IT 101  ', viewurl: 'https://external.invalid/course/view.php?id=12', startdate: 'bad' },
+      { id: 13, fullname: '', viewurl: '/course/view.php?id=13' },
+      { id: 14, fullname: 'Valid', viewurl: '/course/view.php?id=14' },
+    ],
+  });
+  const courses = await client.getCourses();
+  assert.deepEqual(courses.map(course => course.id), [12, 14]);
+  assert.equal(courses[0].fullname, 'CS & IT 101');
+  assert.equal(courses[0].startdate, null);
+  assert.equal(courses[0].viewurl, 'https://moodle.custom.edu/course/view.php?id=12');
+  assert.equal(courses[1].viewurl, 'https://moodle.custom.edu/course/view.php?id=14');
+});
+
+test('getCourses HTML fallback filters malformed, hidden, and ambiguous cards', async () => {
+  const client = new MoodleClient({ baseUrl: 'https://moodle.custom.edu' });
+  client.callAjax = async () => { throw new Error('force fallback'); };
+  client.fetchWithAuth = async () => ({
+    ok: true,
+    text: async () => [
+      '<a href="/course/view.php?id=1">Alpha</a>',
+      '<a href="/course/view.php?id=1">Other title</a>',
+      '<a href="/course/view.php?id=2" hidden>Hidden</a>',
+      '<a href="/course/view.php?id=3">View course</a>',
+      '<a href="https://external.invalid/course/view.php?id=4">External</a>',
+      '<a href="/course/view.php?id=5"><span>Clean &amp; Course</span></a>',
+    ].join(''),
+  });
+  const courses = await client.getCourses();
+  assert.deepEqual(courses, [{ id: 5, fullname: 'Clean & Course', viewurl: 'https://moodle.custom.edu/course/view.php?id=5' }]);
+});
+
 
 test('course-scoped timeline requires structured events and never elects anonymous HTML fallback', async () => {
   const client = new MoodleClient();
