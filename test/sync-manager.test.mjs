@@ -2743,6 +2743,13 @@ test('hidden course refresh: affirmative catalog visibility supersedes a saved u
     assert.equal(skipped.courses[0].hidden, true);
     assert.equal(skipped.courses[0].visibilityUnknown, undefined);
     const saved = JSON.parse(JSON.stringify(skipped));
+    const scoped = await sm.buildSnapshot({client, baseSnapshot: saved, courseId: 42});
+    assert.equal(scoped.courses[0].visibilityUnknown, true);
+    assert.deepEqual(sm.diffSnapshots(saved, scoped, {courseId: 42}).changes.coursesUnhidden, []);
+    const fallbackCatalog = {...client, getCourses: async () => [{id: 42, fullname: 'Catalog title'}]};
+    const fallback = await sm.buildSnapshot({client: fallbackCatalog, baseSnapshot: saved});
+    assert.equal(fallback.courses[0].visibilityUnknown, true);
+    assert.deepEqual(sm.diffSnapshots(saved, fallback).changes.coursesUnhidden, []);
     hidden = false;
     const observed = await sm.buildSnapshot({client, baseSnapshot: saved});
     assert.deepEqual(sm.diffSnapshots(saved, observed).changes.coursesUnhidden.map(course => course.id), [42]);
