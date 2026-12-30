@@ -725,8 +725,9 @@ test('SyncManager diff: detects coursesUnhidden and coursesHidden transitions', 
   assert.equal(diff.changes.coursesHidden[0].id, 200);
 
   const report = sm.formatDiffReport(diff);
-  assert.match(report, /COURSES ACTIVATED \/ UNHIDDEN/);
-  assert.match(report, /COURSES CONCEALED \/ ARCHIVED/);
+  assert.match(report, /COURSE CARDS SHOWN IN MY COURSES/);
+  assert.match(report, /COURSE CARDS HIDDEN IN MY COURSES/);
+  assert.doesNotMatch(report, /ACTIVATED|INSTRUCTOR|ARCHIVED/);
 });
 
 test('SyncManager expandHome resolves tilde and preserves non-string and relative values', () => {
